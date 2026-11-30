@@ -141,9 +141,13 @@ jobs:
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "$SDK/emulator" >> "$GITHUB_PATH"
-          yes | sdkmanager --install \
+          # No `yes |`: this step runs with `-o pipefail`, so the SIGPIPE that kills
+          # `yes` when sdkmanager exits would fail the step on a successful install.
+          # setup-android has already accepted the licences.
+          sdkmanager --install \
             "emulator" "system-images;android-${API_LEVEL};default;x86_64" > /dev/null
           ls -l "$SDK/emulator/emulator"
+          ls -d "$SDK/system-images/android-${API_LEVEL}/default/x86_64"
 
       - name: Download APK
         uses: actions/download-artifact@v4

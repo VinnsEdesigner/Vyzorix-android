@@ -99,7 +99,10 @@ avdmanager_bin="$(command -v avdmanager || true)"
 [[ -n "$avdmanager_bin" ]] || avdmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 
 log "installing $IMAGE"
-yes | "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" --install "$IMAGE" >/dev/null || {
+# Not `yes |`: with pipefail the SIGPIPE that kills `yes` when sdkmanager exits is
+# reported as a failed install. Licences are accepted by setup-android in CI, and by
+# scripts/install-toolchain.sh locally.
+"$sdkmanager_bin" --sdk_root="$ANDROID_HOME" --install "$IMAGE" >/dev/null </dev/null || {
   echo "sdkmanager failed for $IMAGE" >&2; exit 1; }
 
 serial_for() { echo "emulator-$((5554 + 2 * $1))"; }
