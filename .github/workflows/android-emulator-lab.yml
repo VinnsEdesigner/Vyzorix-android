@@ -84,9 +84,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-x86_64
-          path: |
-            app/build/outputs/apk/**/*.apk
-            app/build/intermediates/apk/**/*.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -153,13 +151,18 @@ jobs:
           name: app-debug-x86_64
           path: apk
 
+      # Resolved rather than globbed: the artifact keeps the path it was uploaded
+      # with, so the APK is not necessarily at apk/*.apk.
       - name: Boot emulators, install, launch
         run: |
+          find apk -type f -name '*.apk' -printf '%p %s\n'
+          apk="$(find apk -type f -name '*.apk' | head -1)"
+          [[ -n "$apk" ]] || { echo "no APK in the downloaded artifact" >&2; exit 1; }
           chmod +x scripts/run-emulator-farm.sh
           scripts/run-emulator-farm.sh \
             --count "$EMULATOR_COUNT" \
             --api "$API_LEVEL" \
-            --apk apk/*.apk
+            --apk "$apk"
 
       - name: Summary
         if: always()
