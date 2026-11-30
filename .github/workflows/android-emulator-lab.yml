@@ -65,21 +65,28 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # One ABI only: the emulator is x86_64, and building all three costs minutes
-      # for two APKs nobody here installs. `rootfsAbi` matches it so the bundled
-      # rootfs, when one is present, is the one the device can use.
+      # `rootfsAbi` matches the emulator so the bundled rootfs, when one is present,
+      # is the one the device can use. The universal APK is kept rather than a
+      # single-ABI one: it is what scripts/release-apk.sh ships, so the artifact this
+      # lab installs is the artifact users get.
       - name: Assemble debug APK
         run: >
           ./gradlew :app:assembleDebug
-          -Pandroid.injected.build.abi=x86_64
           -ProotfsAbi=x86_64
           --no-daemon --stacktrace
+
+      - name: Locate APK
+        run: |
+          ls -la app/build/outputs/apk/debug/ || true
+          find app/build -name '*.apk' -printf '%s %p\n' | sort -rn | head
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-x86_64
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/**/*.apk
+            app/build/intermediates/apk/**/*.apk
           if-no-files-found: error
           retention-days: 7
 
