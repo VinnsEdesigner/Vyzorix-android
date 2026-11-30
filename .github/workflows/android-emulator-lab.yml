@@ -100,6 +100,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # avdmanager and sdkmanager are Java programs; without a JDK on JAVA_HOME they
+      # fail with a message about the SDK rather than about Java.
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       # /dev/kvm is present on these runners but not writable by the runner user.
       - name: Enable KVM
         run: |

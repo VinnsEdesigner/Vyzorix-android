@@ -114,8 +114,15 @@ for i in $(seq 0 $((COUNT - 1))); do
   avd="$AVD_PREFIX$i"
   port=$((5554 + 2 * i))
   log "creating AVD $avd on port $port"
-  echo "no" | "$avdmanager_bin" create avd -n "$avd" -k "$IMAGE" -d pixel --force >/dev/null 2>&1 \
-    || { echo "avdmanager create failed for $avd" >&2; exit 1; }
+  # Here-string, not `echo |`: with pipefail a SIGPIPE on `echo` would be reported as
+  # a failed create. Output is kept so a failure says why instead of just "failed".
+  if ! avd_out=$("$avdmanager_bin" create avd -n "$avd" -k "$IMAGE" -d pixel --force 2>&1 <<<"no"); then
+    echo "avdmanager create failed for $avd:" >&2
+    printf '%s\n' "$avd_out" >&2
+    echo "known AVDs:" >&2
+    "$EMULATOR" -list-avds >&2 || true
+    exit 1
+  fi
 
   # API 30+ images want ~2 GB of guest RAM to boot; the older ones are happy with
   # less, and on a 16 GB runner the difference is what decides how many fit.
