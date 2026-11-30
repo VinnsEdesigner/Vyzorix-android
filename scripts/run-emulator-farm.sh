@@ -12,7 +12,7 @@
 # Usage:
 #   --count N        how many emulators (default 4)
 #   --apk PATH       APK to install into every device (repeatable)
-#   --api N          system image API level (default 28)
+#   --api N          system image API level (default 33)
 #   --tag TAG        system image tag, e.g. default / google_apis (default default)
 #   --abi ABI        system image ABI (default x86_64)
 #   --avd-prefix P   AVD name prefix; devices are P0..P(N-1) (default lab)
@@ -31,7 +31,7 @@
 set -uo pipefail
 
 COUNT=4
-API=28
+API=33
 TAG=default
 ABI=x86_64
 AVD_PREFIX=lab
@@ -114,8 +114,12 @@ for i in $(seq 0 $((COUNT - 1))); do
   echo "no" | "$avdmanager_bin" create avd -n "$avd" -k "$IMAGE" -d pixel --force >/dev/null 2>&1 \
     || { echo "avdmanager create failed for $avd" >&2; exit 1; }
 
+  # API 30+ images want ~2 GB of guest RAM to boot; the older ones are happy with
+  # less, and on a 16 GB runner the difference is what decides how many fit.
+  if (( API >= 30 )); then MEMORY=2048; else MEMORY=1536; fi
+
   FLAGS=(-avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim
-         -gpu swiftshader_indirect -no-snapshot -cores 1 -memory 1536
+         -gpu swiftshader_indirect -no-snapshot -cores 1 -memory "$MEMORY"
          "${ACCEL_FLAGS[@]}")
   [[ "$WIPE" == 1 ]] && FLAGS+=(-wipe-data)
 

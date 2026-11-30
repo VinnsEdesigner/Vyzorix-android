@@ -5,9 +5,10 @@ name: android-emulator-lab
 # and runs JVM tests; this one says whether the APK actually installs and starts on
 # a device.
 #
-# The recipe is the one AGENTS.md documents for this repo — the x86_64 system image
+# The recipe is the one AGENTS.md documents for this repo — an x86_64 system image
 # with swiftshader and no window — repeated N times on consecutive ports by
-# scripts/run-emulator-farm.sh. Acceleration is detected at runtime: GitHub's ubuntu
+# scripts/run-emulator-farm.sh. The image defaults to API 33, which the service is
+# also verified on; AGENTS.md's API 28 is the other validated point. Acceleration is detected at runtime: GitHub's ubuntu
 # runners expose /dev/kvm, the KVM-less dev sandbox falls back to TCG, and the boot
 # timeout is sized for the slow path.
 #
@@ -24,7 +25,7 @@ on:
       api-level:
         description: 'System image API level'
         type: number
-        default: 28
+        default: 33
   pull_request:
     paths:
       - '.github/workflows/android-emulator-lab.yml'
@@ -83,13 +84,13 @@ jobs:
           retention-days: 7
 
   emulator-lab:
-    name: lab — ${{ inputs.emulators || 4 }} emulators, install + launch
+    name: lab — ${{ inputs.emulators || 4 }} emulators, API ${{ inputs['api-level'] || 33 }}
     needs: build-apk
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       EMULATOR_COUNT: ${{ inputs.emulators || 4 }}
-      API_LEVEL: ${{ inputs['api-level'] || 28 }}
+      API_LEVEL: ${{ inputs['api-level'] || 33 }}
       LAB_RESULTS: ${{ github.workspace }}/lab-results
     steps:
       - uses: actions/checkout@v4
