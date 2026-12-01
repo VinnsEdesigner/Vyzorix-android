@@ -15,6 +15,8 @@ import com.vyzorix.bridge.apis.CallCapabilityApi
 import com.vyzorix.bridge.apis.CallControlApi
 import com.vyzorix.bridge.apis.CameraListApi
 import com.vyzorix.bridge.apis.ClipboardStateApi
+import com.vyzorix.bridge.apis.ContainerRuntimeApi
+import com.vyzorix.bridge.apis.ContainerRuntimeSetApi
 import com.vyzorix.bridge.apis.ContainerStatusApi
 import com.vyzorix.bridge.apis.CpuInfoApi
 import com.vyzorix.bridge.apis.DefaultAppsApi
@@ -134,6 +136,8 @@ object ApiCatalogue {
             CameraListApi.NAME to CameraListApi,
             ClipboardStateApi.NAME to ClipboardStateApi,
             CpuInfoApi.NAME to CpuInfoApi,
+            ContainerRuntimeApi.NAME to ContainerRuntimeApi,
+            ContainerRuntimeSetApi.NAME to ContainerRuntimeSetApi,
             ContainerStatusApi.NAME to ContainerStatusApi,
             DefaultAppsApi.NAME to DefaultAppsApi,
             DeveloperOptionsApi.NAME to DeveloperOptionsApi,

@@ -1,0 +1,354 @@
+package com.vyzorix.container.runtime
+
+import android.content.Context
+import com.vyzorix.capability.PtyRequest
+import com.vyzorix.container.ProotLauncher
+import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Builds the `runsc` command line and the OCI bundle it runs.
+ *
+ * ## The layering, and why it is not a workaround
+ *
+ * `runsc` is a glibc binary that lives in the Debian rootfs, so it cannot be exec'd
+ * by the Android app directly — it needs that tree to load its own libraries. proot
+ * provides exactly that and nothing more: the filesystem view, with the app's own uid
+ * and SELinux domain unchanged.
+ *
+ * Inside that view, runsc is the kernel. It intercepts the sandbox's syscalls and
+ * implements them itself, which is what makes `mount(2)` succeed where proot returns
+ * `EPERM`. Docker's containers are then created *inside* the sandbox, so their
+ * volumes are mounts gVisor performs rather than mounts the device must grant.
+ *
+ * Stated plainly: proot gives the view, runsc gives the kernel, docker lives in the
+ * kernel.
+ *
+ * ## Where the bundle lives
+ *
+ * Under the overlay, at `overlay/opt/vyzorix/runsc`, because the overlay is already
+ * bound to `/opt` — the bundle is then `/opt/vyzorix/runsc/bundle` inside the
+ * container with no new bind, no new privileged path, and nothing outside the tree
+ * the container is already allowed to write.
+ */
+object RunscLauncher {
+    const val BINARY_IN_CONTAINER = "/usr/local/bin/runsc"
+
+    /** runsc's own state: container metadata, sockets. Not the container's rootfs. */
+    const val STATE_IN_CONTAINER = "/opt/vyzorix/runsc/state"
+
+    /** The OCI bundle: `config.json` plus the root it names. */
+    const val BUNDLE_IN_CONTAINER = "/opt/vyzorix/runsc/bundle"
+
+    const val DOCKERD_IN_CONTAINER = "/usr/bin/dockerd"
+    const val DOCKER_SOCKET_IN_CONTAINER = "/var/run/docker.sock"
+    const val DOCKER_DATA_IN_CONTAINER = "/var/lib/docker"
+    const val DOCKER_LOG_IN_CONTAINER = "/var/log/dockerd.log"
+
+    /**
+     * The shell's container id, stable so `runsc kill`/`list` can find it by name.
+     *
+     * There is no second id for docker: the daemon runs *inside* this sandbox rather
+     * than as its own runsc container, because the shell is the only process the
+     * service starts.
+     */
+    const val SHELL_CONTAINER_ID = "vyzorix-shell"
+
+    /**
+     * The host directory holding the bundle.
+     *
+     * `overlay/opt/...` rather than `filesDir/...` on purpose: only paths under the
+     * overlay are visible in the container, and the bundle path in argv must be the
+     * container's own view of it.
+     */
+    fun bundleDir(context: Context): File =
+        File(ProotLauncher.overlay(context), "opt/vyzorix/runsc/bundle")
+
+    /** The host directory holding runsc's state, beside the bundle. */
+    fun stateDir(context: Context): File =
+        File(ProotLauncher.overlay(context), "opt/vyzorix/runsc/state")
+
+    /**
+     * The dockerd flags.
+     *
+     * Four are load-bearing and each is a refusal to use a feature the sandbox does
+     * not have:
+     *
+     *  - `--storage-driver=vfs` — overlay2 wants a real overlayfs under `/var/lib/docker`;
+     *    vfs copies whole layers instead. It is slower and hungrier, and it is the only
+     *    driver that works without the host filesystem cooperating.
+     *  - `--iptables=false`, `--ip6tables=false` — docker would otherwise rewrite the
+     *    host's netfilter rules. It cannot, and trying is what makes dockerd exit at
+     *    startup with an opaque error.
+     *  - `--bridge=none`, `--ip-forward=false` — no bridge to create, nothing to forward.
+     *    Containers use the host network namespace the sandbox joined.
+     */
+    fun dockerArgs(): List<String> =
+        listOf(
+            "--host=unix://$DOCKER_SOCKET_IN_CONTAINER",
+            "--data-root=$DOCKER_DATA_IN_CONTAINER",
+            "--storage-driver=vfs",
+            "--iptables=false",
+            "--ip6tables=false",
+            "--ip-forward=false",
+            "--bridge=none",
+        )
+
+    /** What the docker CLI inside the container needs to find the daemon. */
+    fun dockerEnv(): List<String> = listOf("DOCKER_HOST=unix://$DOCKER_SOCKET_IN_CONTAINER")
+
+    /**
+     * The `runsc` half of the command line.
+     *
+     * `--platform=ptrace` because there is no KVM: ptrace intercepts syscalls from
+     * outside, which is slower than the KVM platform and the only one that runs on a
+     * device where the app cannot open `/dev/kvm`.
+     *
+     * `--network=host` because the sandbox joins the device's network namespace. The
+     * alternative, gVisor's own netstack, gives the sandbox a stack with no route off
+     * the device, and docker is told not to build a bridge on top of it.
+     */
+    fun runscArgs(
+        bundleInContainer: String,
+        containerId: String,
+    ): List<String> =
+        listOf(
+            BINARY_IN_CONTAINER,
+            "--platform=ptrace",
+            "--network=host",
+            "--root=$STATE_IN_CONTAINER",
+            "run",
+            "--bundle=$bundleInContainer",
+            containerId,
+        )
+
+    /**
+     * The OCI runtime spec for one process.
+     *
+     * `root.path` is `/`: the sandbox's root is the same Debian tree proot is already
+     * presenting, so the container's files are the sandbox's files and no copy is made.
+     *
+     * `/tmp` is deliberately **not** mounted over. The bridge socket is bound at
+     * `/tmp/android.sock`, so a fresh tmpfs there would hide the socket and every API
+     * call from inside the container would fail with ENOENT — the exact failure this
+     * launcher exists to avoid.
+     */
+    fun ociSpec(
+        args: List<String>,
+        env: List<String>,
+        workingDir: String,
+    ): JSONObject {
+        val mounts =
+            JSONArray()
+                .put(mount("proc", "/proc", "proc"))
+                .put(mount("tmpfs", "/dev", "tmpfs", "nosuid", "strictatime", "mode=755"))
+                .put(mount("devpts", "/dev/pts", "devpts", "nosuid", "noexec", "newinstance"))
+                .put(mount("tmpfs", "/dev/shm", "tmpfs", "nosuid", "noexec", "mode=1777"))
+                .put(mount("sysfs", "/sys", "sysfs", "nosuid", "noexec", "nodev"))
+
+        return JSONObject()
+            .put("ociVersion", "1.0.2")
+            .put(
+                "process",
+                JSONObject()
+                    .put("terminal", true)
+                    .put("user", JSONObject().put("uid", 0).put("gid", 0))
+                    .put("args", JSONArray(args))
+                    .put("env", JSONArray(env))
+                    .put("cwd", workingDir)
+                    .put(
+                        "capabilities",
+                        JSONObject().put(
+                            "bounding",
+                            JSONArray(
+                                listOf(
+                                    "CAP_CHOWN",
+                                    "CAP_DAC_OVERRIDE",
+                                    "CAP_FOWNER",
+                                    "CAP_FSETID",
+                                    "CAP_KILL",
+                                    "CAP_SETGID",
+                                    "CAP_SETUID",
+                                    "CAP_SETFCAP",
+                                    "CAP_SETPCAP",
+                                    "CAP_NET_BIND_SERVICE",
+                                    "CAP_SYS_CHROOT",
+                                    "CAP_MKNOD",
+                                    "CAP_AUDIT_WRITE",
+                                ),
+                            ),
+                        ),
+                    ),
+            ).put("root", JSONObject().put("path", "/").put("readonly", false))
+            .put("hostname", "vyzorix")
+            .put("mounts", mounts)
+            .put(
+                "linux",
+                JSONObject()
+                    // No `network` namespace: `--network=host` joins the device's, and
+                    // declaring one here would have runsc create a second, empty stack.
+                    .put(
+                        "namespaces",
+                        JSONArray(
+                            listOf(
+                                JSONObject().put("type", "pid"),
+                                JSONObject().put("type", "ipc"),
+                                JSONObject().put("type", "uts"),
+                                JSONObject().put("type", "mount"),
+                            ),
+                        ),
+                    ).put("maskedPaths", JSONArray(listOf("/proc/kcore", "/proc/timer_list")))
+                    .put("readonlyPaths", JSONArray(listOf("/proc/bus", "/proc/fs"))),
+            )
+    }
+
+    /**
+     * Writes the bundle for [args] and returns its host directory.
+     *
+     * The write is not atomic and does not need to be: the bundle is rewritten before
+     * every `runsc run`, and a half-written `config.json` is a sandbox that refuses to
+     * start with a parse error rather than one that starts with the wrong settings.
+     */
+    fun writeBundle(
+        context: Context,
+        args: List<String>,
+        env: List<String>,
+        workingDir: String,
+    ): File {
+        val dir = bundleDir(context).apply { mkdirs() }
+        File(dir, "config.json").writeText(ociSpec(args, env, workingDir).toString(2))
+
+        return dir
+    }
+
+    /**
+     * The environment the process sees **inside** the sandbox.
+     *
+     * Unlike the proot path there is no `env -i` step, so this list *is* the
+     * environment — which means the bridge token belongs here and not in the outer
+     * one, where runsc would inherit it and `ps` could show it.
+     */
+    fun innerEnv(
+        token: String,
+        identityJson: String?,
+        docker: Boolean,
+        tmux: Boolean,
+    ): List<String> =
+        buildList {
+            add("HOME=/root")
+            add("TERM=xterm-256color")
+            add("LANG=C.UTF-8")
+            add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            add(
+                "${ProotLauncher.NODE_OPTIONS_ENV}=" +
+                    "--import ${ProotLauncher.NODE_PRELUDE_IN_CONTAINER}",
+            )
+            add("${ProotLauncher.BRIDGE_SOCKET_ENV}=${ProotLauncher.BRIDGE_SOCKET_IN_CONTAINER}")
+            add("${ProotLauncher.BRIDGE_TOKEN_ENV}=$token")
+            if (identityJson != null) add("${ProotLauncher.SESSION_ENV}=$identityJson")
+            // tmux needs the same TMUX_TMPDIR fix the proot path documents: its
+            // compiled default ends in a slash and the realpath(3) behind it fails.
+            if (tmux) add("TMUX_TMPDIR=${ProotLauncher.TMUX_TMPDIR_IN_CONTAINER}")
+            if (docker) addAll(dockerEnv())
+        }
+
+    /**
+     * The process the sandbox runs: a login shell, optionally with docker started first.
+     *
+     * docker is started by the same process rather than by a second one because the
+     * shell is the only thing the service starts; a daemon nobody supervises is worse
+     * than one started here. The trade is that dockerd is not restarted if it dies —
+     * stated here rather than hidden, and the log file is the place to look.
+     */
+    fun shellProcess(
+        tmuxSession: String?,
+        docker: Boolean,
+    ): List<String> {
+        val shell =
+            if (tmuxSession != null) {
+                listOf(
+                    ProotLauncher.TMUX_BINARY,
+                    "new-session",
+                    "-A",
+                    "-s",
+                    tmuxSession,
+                    "/bin/bash",
+                    "--login",
+                )
+            } else {
+                listOf("/bin/bash", "--login")
+            }
+
+        if (!docker) return shell
+
+        val daemon =
+            buildList {
+                add(DOCKERD_IN_CONTAINER)
+                addAll(dockerArgs())
+                add(">$DOCKER_LOG_IN_CONTAINER")
+                add("2>&1")
+                add("&")
+            }
+
+        // `exec` so the shell replaces `sh` and keeps the PTY's session leader; without
+        // it the terminal's window size and signals go to a process that is only
+        // waiting for the shell.
+        return listOf("/bin/sh", "-c", (daemon + listOf("exec") + shell).joinToString(" "))
+    }
+
+    /**
+     * The full request to run a login shell inside a gVisor sandbox.
+     *
+     * The outer executable is still proot: it provides the filesystem view runsc needs
+     * to load, and nothing else about the call changes.
+     */
+    fun loginShellRequest(
+        context: Context,
+        token: String,
+        workingDir: String = "/root",
+        tmuxSession: String? = null,
+        identityJson: String? = null,
+        docker: Boolean = false,
+    ): PtyRequest {
+        val env = innerEnv(token, identityJson, docker, tmux = tmuxSession != null)
+        writeBundle(context, shellProcess(tmuxSession, docker), env, workingDir)
+
+        return PtyRequest(
+            executable = ProotLauncher.prootBinary(context).absolutePath,
+            arguments = outerArgs(context) + runscArgs(BUNDLE_IN_CONTAINER, SHELL_CONTAINER_ID),
+            environment = ProotLauncher.prootEnv(context),
+        )
+    }
+
+    /**
+     * proot's own arguments, which are the same ones the plain container uses.
+     *
+     * Reusing [ProotLauncher.binds] rather than restating the list is the point: the
+     * closed-world bind set is a security boundary, and a second copy of it would drift.
+     */
+    private fun outerArgs(context: Context): List<String> =
+        buildList {
+            add(ProotLauncher.prootBinary(context).absolutePath)
+            addAll(listOf("--kill-on-exit", "--link2symlink", "-0", "-r"))
+            add(ProotLauncher.rootfs(context).absolutePath)
+            for (bind in ProotLauncher.binds(context)) {
+                add("-b")
+                add(bind)
+            }
+            // runsc resolves its own paths from `/`, not from the caller's cwd.
+            addAll(listOf("-w", "/"))
+        }
+
+    private fun mount(
+        type: String,
+        destination: String,
+        source: String,
+        vararg options: String,
+    ): JSONObject =
+        JSONObject()
+            .put("destination", destination)
+            .put("type", type)
+            .put("source", source)
+            .put("options", JSONArray(listOf(*options)))
+}

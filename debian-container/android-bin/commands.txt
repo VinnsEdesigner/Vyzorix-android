@@ -97,6 +97,8 @@ input_method             input ime
 battery                  battery
 battery_history          battery history
 container_status      wboot
+container_runtime     wruntime
+container_runtime_set wruntime set
 cpu_info                 cpu
 memory_info              mem
 load_average             load

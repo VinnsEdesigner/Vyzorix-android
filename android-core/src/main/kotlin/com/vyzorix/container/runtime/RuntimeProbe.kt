@@ -1,0 +1,163 @@
+package com.vyzorix.container.runtime
+
+import android.content.Context
+import com.vyzorix.container.ProotLauncher
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** What a version probe found. Split rather than nullable so the failure has a reason. */
+sealed interface ProbeOutcome {
+    data class Ran(
+        val version: String,
+    ) : ProbeOutcome
+
+    data class Failed(
+        val detail: String,
+    ) : ProbeOutcome
+}
+
+/**
+ * Runs `runsc --version`.
+ *
+ * An interface so the availability logic is testable without a binary: the rules
+ * about *what counts as available* are the interesting part and they must not need
+ * a 60 MB Go program to exercise.
+ */
+fun interface VersionProbe {
+    fun version(argv: List<String>): ProbeOutcome
+}
+
+/**
+ * Whether gVisor can run here, and the sentence to show when it cannot.
+ *
+ * [reason] is written to be read by whoever flipped the toggle: it names the missing
+ * piece and where it was looked for, because "unavailable" alone sends people to the
+ * logs for something the device already knew.
+ */
+data class RuntimeAvailability(
+    val available: Boolean,
+    val reason: String,
+    val version: String = "",
+    val runscPath: String = "",
+)
+
+/**
+ * Checks the three things `runsc` needs, in the order that fails fastest.
+ *
+ * 1. **The binary.** It is not bundled in the core rootfs — it is ~60 MB and most
+ *    devices never use it — so on a device that has not fetched it the answer is a
+ *    missing file, not a broken sandbox.
+ * 2. **User namespaces.** gVisor creates its sandbox with them. A kernel with
+ *    `max_user_namespaces = 0` cannot, and no amount of retrying changes that. A
+ *    missing sysctl means the kernel is older than the knob and the check is skipped
+ *    rather than guessed.
+ * 3. **That it actually runs.** Present and executable is not the same as runnable:
+ *    a binary built for another libc, or one whose interpreter is missing, fails here.
+ *
+ * This does not boot a sandbox. Doing so on a status call would cost seconds and a
+ * sandbox's worth of memory; the three checks above are what distinguishes "cannot
+ * possibly work" from "worth trying".
+ */
+object RuntimeProbe {
+    const val BINARY_IN_CONTAINER = "/usr/local/bin/runsc"
+
+    /** The sysctl that decides whether a sandbox can be created at all. */
+    const val MAX_USER_NAMESPACES = "/proc/sys/user/max_user_namespaces"
+
+    /** Where the binary would be, whether or not it is there. */
+    fun binary(context: Context): File =
+        File(ProotLauncher.rootfs(context), BINARY_IN_CONTAINER.trimStart('/'))
+
+    fun check(
+        context: Context,
+        probe: VersionProbe = ProcessVersionProbe,
+        sysctl: (String) -> String? = ::readFirstLine,
+    ): RuntimeAvailability {
+        val binary = binary(context)
+        if (!binary.isFile || !binary.canExecute()) {
+            return RuntimeAvailability(
+                available = false,
+                reason =
+                    "runsc is not installed in the rootfs ($BINARY_IN_CONTAINER), so the " +
+                        "gVisor runtime cannot be enabled",
+                runscPath = binary.absolutePath,
+            )
+        }
+
+        if (sysctl(MAX_USER_NAMESPACES)?.trim()?.toIntOrNull() == 0) {
+            return RuntimeAvailability(
+                available = false,
+                reason =
+                    "this kernel has user namespaces disabled ($MAX_USER_NAMESPACES is 0), " +
+                        "so runsc cannot create a sandbox",
+                runscPath = binary.absolutePath,
+            )
+        }
+
+        return when (val outcome = probe.version(listOf(binary.absolutePath, "--version"))) {
+            is ProbeOutcome.Ran ->
+                RuntimeAvailability(
+                    available = true,
+                    reason = "available",
+                    version = outcome.version,
+                    runscPath = binary.absolutePath,
+                )
+
+            is ProbeOutcome.Failed ->
+                RuntimeAvailability(
+                    available = false,
+                    reason = "runsc is installed but did not run: ${outcome.detail}",
+                    runscPath = binary.absolutePath,
+                )
+        }
+    }
+
+    private fun readFirstLine(path: String): String? =
+        runCatching { File(path).readLines().firstOrNull() }.getOrNull()
+}
+
+/** The real probe: one short-lived process, bounded, with its output captured. */
+object ProcessVersionProbe : VersionProbe {
+    private const val TIMEOUT_S = 10L
+
+    /** How much of a failing binary's output is worth reporting. */
+    private const val MAX_DETAIL_CHARS = 200
+
+    override fun version(argv: List<String>): ProbeOutcome {
+        val process =
+            runCatching { ProcessBuilder(argv).redirectErrorStream(true).start() }
+                .getOrElse { return ProbeOutcome.Failed(it.message ?: it.javaClass.simpleName) }
+
+        return try {
+            // Closing stdin keeps a binary that reads it from blocking until the timeout.
+            process.outputStream.close()
+            if (!process.waitFor(TIMEOUT_S, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+
+                return ProbeOutcome.Failed("did not exit within ${TIMEOUT_S}s")
+            }
+
+            // Read after exit: `--version` prints one line, far below the pipe buffer,
+            // so this cannot deadlock the way an unbounded stream would.
+            val output =
+                process.inputStream
+                    .bufferedReader()
+                    .use { it.readText() }
+                    .trim()
+            val code = process.exitValue()
+            if (code != 0) {
+                return ProbeOutcome.Failed("exit $code: ${output.take(MAX_DETAIL_CHARS)}")
+            }
+
+            val line =
+                output.lineSequence().firstOrNull { it.isNotBlank() }
+                    ?: return ProbeOutcome.Failed("printed no version")
+
+            ProbeOutcome.Ran(line)
+        } catch (t: Throwable) {
+            ProbeOutcome.Failed("${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            process.destroy()
+        }
+    }
+}

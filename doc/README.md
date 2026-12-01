@@ -32,6 +32,7 @@ If a document disagrees with it, the architecture doc wins.
 | Document | What it is | Status |
 |:--|:--|:--|
 | `ANDROID_SERVICE_ARCHITECTURE.md` | **The authority.** 4-layer design, platform constraints, the fd-capability model, the PTY wire contract, the build order, the rootfs asset spec (§6.1.1). | v3 + 2026-11-04 corrections |
+| `CONTAINER_RUNTIME.md` | proot vs gVisor: why docker needs a user-space kernel, the toggle (file + `container_runtime` / `container_runtime_set`), the fail-closed rules, and what is verified. | **Built**, sandbox boot unverified |
 | `CLI.md` | The Vyzorix CLI: the device's APIs as commands, the per-session identity and scoping, the bundle, how a command is added. | **Built** |
 | `OTA_UPDATE.md` | The self-update flow: check, download, verify, the standing install notification, and why the last tap is the user's. | **Built** |
 | `REGISTRATION_CONTRACT.md` | How a fresh device becomes a known, owned device in one account: the Keystore keypair, enroll, the pairing code, config delivery. Supersedes the inbox/confirm flow. | Design, agreed in outline; **implemented** |

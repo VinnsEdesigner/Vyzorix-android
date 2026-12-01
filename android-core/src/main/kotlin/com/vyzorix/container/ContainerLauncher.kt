@@ -1,0 +1,108 @@
+package com.vyzorix.container
+
+import android.content.Context
+import com.vyzorix.capability.PtyRequest
+import com.vyzorix.container.runtime.ContainerRuntime
+import com.vyzorix.container.runtime.ProcessVersionProbe
+import com.vyzorix.container.runtime.RunscLauncher
+import com.vyzorix.container.runtime.RuntimeAvailability
+import com.vyzorix.container.runtime.RuntimeProbe
+import com.vyzorix.container.runtime.RuntimeSettings
+import com.vyzorix.container.runtime.RuntimeSettingsStore
+import com.vyzorix.container.runtime.VersionProbe
+
+/**
+ * Chooses the runtime and hands back the request to run.
+ *
+ * The one place that knows both launchers, so neither has to know about the other and
+ * the service keeps calling a single entry point.
+ *
+ * ## The fallback is deliberate, and it is reported
+ *
+ * A device can be *configured* for `runsc` and still be unable to run it: the binary
+ * was never fetched, or the kernel has user namespaces off. The shell then opens on
+ * proot rather than not opening at all — a container that works is worth more than a
+ * setting that is honoured exactly.
+ *
+ * What must not happen is the fallback being silent. [State.effective] and
+ * [State.fellBack] exist so the API can say "you asked for runsc and you are getting
+ * proot, because …", which is the difference between a degraded device and a
+ * mysterious one.
+ */
+object ContainerLauncher {
+    /** What the container is configured to do, and what it will actually do. */
+    data class State(
+        val settings: RuntimeSettings,
+        val availability: RuntimeAvailability,
+        /** The runtime a shell would start on right now. */
+        val effective: ContainerRuntime,
+    ) {
+        /** True when docker will actually start, which needs both the flag and the runtime. */
+        val dockerActive: Boolean get() = settings.docker && effective.supportsDocker
+
+        /** True when the configured runtime could not be used. */
+        val fellBack: Boolean get() = settings.runtime != effective
+    }
+
+    fun state(
+        context: Context,
+        store: RuntimeSettingsStore = RuntimeSettingsStore.forContext(context),
+        probe: VersionProbe = ProcessVersionProbe,
+        sysctl: (String) -> String? = { path -> readSysctl(path) },
+    ): State {
+        val settings = store.read()
+        val availability = RuntimeProbe.check(context, probe, sysctl)
+        val effective =
+            if (settings.runtime == ContainerRuntime.RUNSC && !availability.available) {
+                ContainerRuntime.PROOT
+            } else {
+                settings.runtime
+            }
+
+        return State(settings, availability, effective)
+    }
+
+    /**
+     * The request to open a login shell, on whichever runtime is in effect.
+     *
+     * `docker` is passed from [State.dockerActive] rather than from the raw setting so
+     * that "docker on, proot in effect" starts a plain shell instead of a sandbox that
+     * cannot exist.
+     */
+    fun loginShellRequest(
+        context: Context,
+        token: String,
+        tmuxSession: String? = null,
+        identityJson: String? = null,
+        store: RuntimeSettingsStore = RuntimeSettingsStore.forContext(context),
+        probe: VersionProbe = ProcessVersionProbe,
+        sysctl: (String) -> String? = { path -> readSysctl(path) },
+    ): PtyRequest {
+        val state = state(context, store, probe, sysctl)
+        if (state.effective == ContainerRuntime.RUNSC) {
+            return RunscLauncher.loginShellRequest(
+                context = context,
+                token = token,
+                tmuxSession = tmuxSession,
+                identityJson = identityJson,
+                docker = state.dockerActive,
+            )
+        }
+
+        return ProotLauncher.loginShellRequest(
+            context = context,
+            token = token,
+            tmuxSession = tmuxSession,
+            identityJson = identityJson,
+        )
+    }
+
+    /** Reads a `/proc` knob. Split out so a test can answer without a device. */
+    fun readSysctl(path: String): String? =
+        runCatching {
+            java.io
+                .File(path)
+                .readLines()
+                .firstOrNull()
+        }.getOrNull()
+}
