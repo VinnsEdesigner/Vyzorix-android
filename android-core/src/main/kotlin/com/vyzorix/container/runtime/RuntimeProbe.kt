@@ -59,7 +59,7 @@ data class RuntimeAvailability(
  * possibly work" from "worth trying".
  */
 object RuntimeProbe {
-    const val BINARY_IN_CONTAINER = "/usr/local/bin/runsc"
+    const val BINARY_IN_CONTAINER = "/usr/lib/vyzorix/runsc/runsc"
 
     /** The sysctl that decides whether a sandbox can be created at all. */
     const val MAX_USER_NAMESPACES = "/proc/sys/user/max_user_namespaces"

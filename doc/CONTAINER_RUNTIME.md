@@ -41,7 +41,7 @@ instead of building gVisor's isolated netstack.
 
 | Requirement | Checked by | If missing |
 |:--|:--|:--|
-| `runsc` at `/usr/local/bin/runsc` in the rootfs | `RuntimeProbe` | `runsc is not installed in the rootfs` |
+| `runsc` at `/usr/lib/vyzorix/runsc/runsc` in the rootfs | `RuntimeProbe` | `runsc is not installed in the rootfs` |
 | User namespaces enabled | `/proc/sys/user/max_user_namespaces` ≠ 0 | `this kernel has user namespaces disabled` |
 | The binary actually runs | `runsc --version` | `runsc is installed but did not run: …` |
 

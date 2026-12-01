@@ -41,7 +41,7 @@ class RuntimeProbeTest {
 
         assertFalse(result.available)
         assertTrue(result.reason, result.reason.contains("not installed"))
-        assertTrue(result.runscPath, result.runscPath.endsWith("usr/local/bin/runsc"))
+        assertTrue(result.runscPath, result.runscPath.endsWith("usr/lib/vyzorix/runsc/runsc"))
     }
 
     @Test

@@ -35,6 +35,9 @@ set -euo pipefail
 
 ARCH="arm64"
 OUT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/debian-container/rootfs/dist"
+# Which tarballs to build. `all` keeps the historical behaviour; the container tier
+# is selected on its own because it is large and only CI publishes it.
+TIERS="core,extended"
 SUITE="bookworm"
 MIRROR="http://deb.debian.org/debian"
 SECURITY_MIRROR="http://deb.debian.org/debian-security"
@@ -43,6 +46,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
     --out)  OUT="$2";  shift 2 ;;
+    --tiers) TIERS="$2"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -74,6 +78,44 @@ EXTENDED_PACKAGES=(
   git python3 openssh-client tmux iproute2 iputils-ping dnsutils strace htop
 )
 
+# The container tier: the two docker-compatible engines, plus gVisor's runtime.
+#
+# Separate from `extended` because of size and audience: `docker.io` alone is ~150 MB
+# installed, and a device that only ever runs a shell must not pay for it. A device
+# fetches this tier when it enables the `runsc` runtime.
+CONTAINER_PACKAGES=(
+  docker.io podman
+)
+
+# gVisor's runsc, pinned by release and verified by the release's own SHA256SUMS.
+#
+# Not from Debian: gVisor is not packaged there. Not "latest" either — a rootfs that
+# changes behaviour because upstream published overnight is not reproducible, and the
+# checksum below would silently stop matching.
+RUNSC_VERSION="release-20261123.2"
+
+# Debian architecture -> the name gVisor uses in its asset filenames.
+declare -A RUNSC_ASSET_ARCH=(
+  [amd64]="x86_64"
+  [arm64]="aarch64"
+)
+
+# From SHA256SUMS in that release. armhf is absent on purpose: gVisor publishes only
+# x86_64 and aarch64, so a 32-bit ARM device gets the tier without a runtime and the
+# probe reports it as not installed.
+declare -A RUNSC_SHA256=(
+  [amd64]="476ad90adc3eb66c825fda773a862510d521bbd06e750329c8367776abe29860"
+  [arm64]="ddf892c1343e4e9d9e52ddacc6b1df31d8101b4f4d858914b250f34ab2dabfc3"
+)
+
+# Where runsc lives inside the rootfs.
+#
+# NOT /usr/local/bin: the overlay binds over /usr/local (ProotLauncher), and this
+# script deliberately ships that directory empty so the bind does not shadow content.
+# A binary placed there would be invisible on the device — present in the tarball and
+# absent at runtime.
+RUNSC_IN_ROOTFS="/usr/lib/vyzorix/runsc"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
 # `|| true` is load-bearing: the work tree holds proot-owned directories that root
@@ -94,6 +136,42 @@ log() { printf '\n=== %s\n' "$*"; }
 # result a single coherent set, and it avoids needing to configure apt sources in
 # the image (which would then have to be cleaned out again).
 # ---------------------------------------------------------------------------
+# Installs gVisor into a staged rootfs, or explains why it cannot.
+#
+# The tarball carries `runsc`, `containerd-shim-runsc-v1` and `gvisor-bin/`: runsc
+# execs helpers from `gvisor-bin` at sandbox start, so shipping `runsc` alone
+# produces a binary that reports its version and then fails to start anything.
+install_runsc() {
+  local dir="$1"
+  local asset="${RUNSC_ASSET_ARCH[$DEB_ARCH]:-}"
+  local sha="${RUNSC_SHA256[$DEB_ARCH]:-}"
+
+  if [[ -z "$asset" || -z "$sha" ]]; then
+    log "runsc: gVisor publishes no ${DEB_ARCH} build (only x86_64 and aarch64); tier ships without it"
+    return 0
+  fi
+
+  local url="https://github.com/google/gvisor/releases/download/${RUNSC_VERSION}/gvisor-${asset}.tar.bz2"
+  local tmp="${WORK}/gvisor-${asset}.tar.bz2"
+
+  log "runsc: ${RUNSC_VERSION} (${asset})"
+  curl -fsSL --retry 3 -o "${tmp}" "${url}"
+  echo "${sha}  ${tmp}" | sha256sum -c - >/dev/null
+
+  sudo mkdir -p "${dir}${RUNSC_IN_ROOTFS}"
+  sudo tar -xjf "${tmp}" -C "${dir}${RUNSC_IN_ROOTFS}" runsc containerd-shim-runsc-v1 gvisor-bin
+  sudo chmod 0755 "${dir}${RUNSC_IN_ROOTFS}/runsc"
+
+  if [ ! -x "${dir}${RUNSC_IN_ROOTFS}/runsc" ]; then
+    echo "build-rootfs: runsc did not land at ${RUNSC_IN_ROOTFS}/runsc" >&2
+    exit 1
+  fi
+}
+
+# Set for the container tier only; install_runsc runs inside build_tarball because the
+# staged tree exists only there.
+WITH_RUNSC=0
+
 build_tarball() {
   local name="$1"; shift
   local -a packages=("$@")
@@ -109,6 +187,10 @@ build_tarball() {
     --include="$(IFS=,; echo "${packages[*]}")" \
     --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
     "${SUITE}" "${dir}" "${MIRROR}"
+
+  if [[ "${WITH_RUNSC}" == 1 ]]; then
+    install_runsc "${dir}"
+  fi
 
   log "pruning ${name}"
   # Everything below is dead weight in a container image and, in the apt cases,
@@ -227,8 +309,21 @@ HOSTS
   sudo chown "$(id -u):$(id -g)" "${OUT}/${name}-${ARCH}.tar.gz"
 }
 
-build_tarball debian-core "${CORE_PACKAGES[@]}"
-build_tarball debian-extended "${CORE_PACKAGES[@]}" "${EXTENDED_PACKAGES[@]}"
+want_tier() { [[ ",${TIERS}," == *",$1,"* || "${TIERS}" == "all" ]]; }
+
+if want_tier core; then
+  build_tarball debian-core "${CORE_PACKAGES[@]}"
+fi
+
+if want_tier extended; then
+  build_tarball debian-extended "${CORE_PACKAGES[@]}" "${EXTENDED_PACKAGES[@]}"
+fi
+
+if want_tier container; then
+  WITH_RUNSC=1
+  build_tarball debian-container \
+    "${CORE_PACKAGES[@]}" "${EXTENDED_PACKAGES[@]}" "${CONTAINER_PACKAGES[@]}"
+fi
 
 log "checksums"
 # One entry per filename, always the CURRENT file's hash.

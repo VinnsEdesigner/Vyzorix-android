@@ -33,7 +33,7 @@ import org.json.JSONObject
  * the container is already allowed to write.
  */
 object RunscLauncher {
-    const val BINARY_IN_CONTAINER = "/usr/local/bin/runsc"
+    const val BINARY_IN_CONTAINER = "/usr/lib/vyzorix/runsc/runsc"
 
     /** runsc's own state: container metadata, sockets. Not the container's rootfs. */
     const val STATE_IN_CONTAINER = "/opt/vyzorix/runsc/state"

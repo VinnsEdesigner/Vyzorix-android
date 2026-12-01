@@ -1,0 +1,159 @@
+name: container-tier
+
+# Builds the opt-in container tier — docker, podman and gVisor's runsc — for all three
+# ABIs the app ships, proves the binaries inside each tarball actually execute, and
+# publishes the three assets with checksums.
+#
+# This runs in CI rather than on a dev machine because two of the three ABIs are
+# foreign: debootstrap needs qemu-user-static plus a binfmt_misc handler to run
+# `apt` for arm64 and armhf, and a sandbox generally cannot register one.
+#
+# The smoke test is deliberately not a sandbox boot. Booting gVisor needs user
+# namespaces, which the hosted runners do not grant either; what is checkable here is
+# that each tarball carries a runsc that reports its version and a docker and podman
+# that run under the target architecture. Booting is a device test.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Create a release with the three assets'
+        type: boolean
+        default: false
+  push:
+    tags: ['container-tier-*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: container-tier-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build — ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64, armeabi-v7a, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install debootstrap and the foreign-arch runners
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq debootstrap qemu-user-static binfmt-support bzip2
+
+      - name: Build the container tier
+        run: scripts/build-rootfs.sh --arch ${{ matrix.abi }} --tiers container
+
+      # The binaries, not the tarball's table of contents: an entry that exists and
+      # cannot execute is the failure mode a listing hides.
+      - name: Prove the binaries run
+        run: |
+          set -euo pipefail
+          abi='${{ matrix.abi }}'
+          tar="debian-container/rootfs/dist/debian-container-${abi}.tar.gz"
+          test -f "$tar" || { echo "no tarball at $tar"; exit 1; }
+
+          rm -rf root && mkdir root && tar -xzf "$tar" -C root
+
+          case "$abi" in
+            arm64)       qemu=qemu-aarch64-static ;;
+            armeabi-v7a) qemu=qemu-arm-static ;;
+            *)           qemu= ;;
+          esac
+          run() { if [ -n "$qemu" ]; then "$qemu" -L root "$@"; else "$@"; fi; }
+
+          echo "--- runsc"
+          if [ "$abi" = "armeabi-v7a" ]; then
+            # gVisor publishes only x86_64 and aarch64. The tier still ships docker and
+            # podman, and the probe reports the runtime as not installed.
+            test ! -e root/usr/lib/vyzorix/runsc/runsc
+            echo "armhf: no gVisor build upstream, tier ships without a runtime"
+          else
+            run root/usr/lib/vyzorix/runsc/runsc --version
+          fi
+
+          echo "--- docker"
+          run root/usr/bin/docker --version
+
+          echo "--- podman"
+          run root/usr/bin/podman --version
+
+      - name: Report the assets
+        run: ls -lh debian-container/rootfs/dist/*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: container-tier-${{ matrix.abi }}
+          path: |
+            debian-container/rootfs/dist/debian-container-${{ matrix.abi }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: publish — release with all three ABIs
+    needs: build
+    if: ${{ inputs.publish || startsWith(github.ref, 'refs/tags/container-tier-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: container-tier-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check all three ABIs are present
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          for abi in arm64 armeabi-v7a x86_64; do
+            test -f "dist/debian-container-${abi}.tar.gz" || {
+              echo "missing debian-container-${abi}.tar.gz"; exit 1; }
+          done
+
+      - name: Recompute checksums over the published files
+        run: |
+          cd dist
+          sha256sum debian-container-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Choose the tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=container-tier-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          The opt-in container tier for the Vyzorix container: docker, podman and
+          gVisor's `runsc`, one tarball per Android ABI.
+
+          | ABI | Debian arch | gVisor |
+          |---|---|---|
+          | `arm64` | arm64 | yes |
+          | `armeabi-v7a` | armhf | **no** — gVisor publishes no 32-bit ARM build |
+          | `x86_64` | amd64 | yes |
+
+          `runsc` lands at `/usr/lib/vyzorix/runsc/runsc`, not `/usr/local/bin`: the
+          overlay binds over `/usr/local`, so a binary there is present in the tarball
+          and invisible at runtime.
+
+          Verify against `SHA256SUMS` before extracting.
+          NOTES
+          gh release create "$TAG" \
+            --title "Container tier: docker, podman, gVisor ($TAG)" \
+            --notes-file notes.md \
+            dist/debian-container-*.tar.gz dist/SHA256SUMS
