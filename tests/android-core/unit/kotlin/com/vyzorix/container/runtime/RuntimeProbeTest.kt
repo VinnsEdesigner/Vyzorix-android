@@ -60,18 +60,22 @@ class RuntimeProbeTest {
             )
 
         assertFalse(result.available)
-        assertTrue(result.reason, result.reason.contains("user namespaces disabled"))
+        assertTrue(result.reason, result.reason.contains("does not provide user namespaces"))
         assertFalse("the binary must not be exec'd when it cannot work", probed)
     }
 
     @Test
-    fun `an unreadable sysctl does not count as disabled`() {
-        // Kernels older than the knob have no file; that is unknown, not a refusal.
+    fun `an absent sysctl is a refusal, because Android ships without user namespaces`() {
+        // Measured on the Android 13 emulator: the file does not exist, CONFIG_USER_NS
+        // is unset, and every container runtime refuses to start. Treating this as
+        // "unknown" reported gVisor as available on a device where it cannot work.
         installBinary()
 
         val result = RuntimeProbe.check(context, { ProbeOutcome.Ran("runsc version 1") }, { null })
 
-        assertTrue(result.available)
+        assertFalse(result.available)
+        assertTrue(result.reason, result.reason.contains("absent"))
+        assertTrue(result.reason, result.reason.contains("CONFIG_USER_NS"))
     }
 
     @Test

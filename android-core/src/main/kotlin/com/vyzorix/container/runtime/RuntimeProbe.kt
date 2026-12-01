@@ -47,10 +47,16 @@ data class RuntimeAvailability(
  * 1. **The binary.** It is not bundled in the core rootfs — it is ~60 MB and most
  *    devices never use it — so on a device that has not fetched it the answer is a
  *    missing file, not a broken sandbox.
- * 2. **User namespaces.** gVisor creates its sandbox with them. A kernel with
- *    `max_user_namespaces = 0` cannot, and no amount of retrying changes that. A
- *    missing sysctl means the kernel is older than the knob and the check is skipped
- *    rather than guessed.
+ * 2. **User namespaces.** gVisor creates its sandbox with them, so a kernel without
+ *    them cannot run any container runtime at all. Both `max_user_namespaces = 0`
+ *    and an *absent* `/proc/sys/user/max_user_namespaces` are refusals: the knob has
+ *    existed since Linux 4.6, so its absence means the feature is compiled out, not
+ *    that the kernel is old.
+ *
+ *    Measured on the Android 13 emulator: `runsc --version` succeeds, and then
+ *    nothing can run, because the kernel is built with `CONFIG_USER_NS` and
+ *    `CONFIG_PID_NS` unset. Treating an unreadable knob as "unknown, carry on" made
+ *    the probe report gVisor as available on a device where it can never start.
  * 3. **That it actually runs.** Present and executable is not the same as runnable:
  *    a binary built for another libc, or one whose interpreter is missing, fails here.
  *
@@ -84,12 +90,15 @@ object RuntimeProbe {
             )
         }
 
-        if (sysctl(MAX_USER_NAMESPACES)?.trim()?.toIntOrNull() == 0) {
+        val namespaces = sysctl(MAX_USER_NAMESPACES)?.trim()
+        if (namespaces == null || namespaces.toIntOrNull() == 0) {
             return RuntimeAvailability(
                 available = false,
                 reason =
-                    "this kernel has user namespaces disabled ($MAX_USER_NAMESPACES is 0), " +
-                        "so runsc cannot create a sandbox",
+                    "this kernel does not provide user namespaces " +
+                        "($MAX_USER_NAMESPACES is ${if (namespaces == null) "absent" else "0"}), " +
+                        "so runsc cannot create a sandbox. Android ships this way: " +
+                        "CONFIG_USER_NS is not set.",
                 runscPath = binary.absolutePath,
             )
         }

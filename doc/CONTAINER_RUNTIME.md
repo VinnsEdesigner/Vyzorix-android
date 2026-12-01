@@ -149,10 +149,40 @@ Unit tests (`tests/android-core/unit/...`) assert, and the gate enforces:
 - the API: refusals write nothing, acceptance becomes effective, and a deleted binary
   is reported as a fallback rather than as success.
 
-**Not verified here:** a sandbox actually booting. That needs a device or emulator
-whose rootfs carries `runsc`, and none in this repository's CI does yet. The first
-real-device run should confirm `runsc list`, a shell prompt inside the sandbox, and
-`docker run -v` with a bind mount.
+## Measured on the emulator: gVisor cannot run on Android
+
+The container tier was built for `x86_64` and its binaries were run **inside the
+Android user space** of the API 33 emulator, not just on the build host:
+
+```
+$ adb shell /data/local/tmp/runsc --version
+runsc version release-20261123.2
+spec: 1.2.1                       # the binary runs
+
+$ adb shell 'unshare -U true'; echo $?
+1                                 # EINVAL — no user namespaces
+
+$ adb shell 'unshare -m true'
+unshare: Invalid argument         # no mount namespaces either
+
+$ adb shell 'zcat /proc/config.gz | grep -E "CONFIG_USER_NS|CONFIG_PID_NS"'
+# CONFIG_USER_NS is not set
+# CONFIG_PID_NS is not set
+```
+
+Android's kernel is built without the namespaces every container runtime needs. So
+`runsc` executes and can never create a sandbox, and neither can podman or rootless
+docker — this is a kernel configuration fact, not a packaging gap, and no amount of
+work in this repository changes it.
+
+The probe reflects that: an absent `/proc/sys/user/max_user_namespaces` is a
+**refusal**, not "unknown". Before this was measured the probe reported gVisor as
+available on a device where it can never start, which is the worst of the three
+possible answers.
+
+What remains true: the toggle, the state machine, the fail-closed rules and the
+launcher are correct and tested; and `docker run -v` inside the container remains
+impossible on an unrooted Android device by any route this repository can take.
 
 ## Follow-ups
 

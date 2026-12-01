@@ -83,6 +83,12 @@ EXTENDED_PACKAGES=(
 # Separate from `extended` because of size and audience: `docker.io` alone is ~150 MB
 # installed, and a device that only ever runs a shell must not pay for it. A device
 # fetches this tier when it enables the `runsc` runtime.
+#
+# Installed in a chroot, NOT through debootstrap's --include. Their postinst scripts
+# run useradd, systemd-sysusers and update-ca-certificates, which need a working
+# system; debootstrap's config stage has no /proc and retries five times before
+# giving up with "Failure while configuring base packages ... possibly the package
+# golang-github-containers-common is at fault". Measured, not guessed.
 CONTAINER_PACKAGES=(
   docker.io podman
 )
@@ -122,7 +128,12 @@ WORK="$(mktemp -d)"
 # cannot always unlink, so the cleanup exits non-zero — and an EXIT trap's status
 # becomes the script's, which made `build-rootfs.sh --arch A && build-rootfs.sh
 # --arch B` stop after A while reporting success.
-trap 'rm -rf "${WORK}" 2>/dev/null || true' EXIT
+trap 'for d in "${WORK}"/*; do
+        for m in sys proc dev; do
+          mountpoint -q "${d}/${m}" 2>/dev/null && sudo umount -l "${d}/${m}" 2>/dev/null
+        done
+      done
+      rm -rf "${WORK}" 2>/dev/null || true' EXIT
 
 mkdir -p "${OUT}"
 
@@ -136,6 +147,55 @@ log() { printf '\n=== %s\n' "$*"; }
 # result a single coherent set, and it avoids needing to configure apt sources in
 # the image (which would then have to be cleaned out again).
 # ---------------------------------------------------------------------------
+# Installs the container tier's packages into a staged rootfs.
+#
+# A chroot with /dev, /proc and /sys bound, plus a resolv.conf that can actually
+# resolve: apt needs DNS, and the shipped resolv.conf is deliberately an empty bind
+# target. For a foreign architecture the qemu runner is copied in and removed again,
+# because the device must not carry a build-time binary.
+install_container_packages() {
+  local dir="$1"
+  local qemu=""
+  case "$DEB_ARCH" in
+    arm64) qemu="/usr/bin/qemu-aarch64-static" ;;
+    armhf) qemu="/usr/bin/qemu-arm-static" ;;
+  esac
+
+  if [[ -n "$qemu" ]]; then
+    if [[ ! -x "$qemu" ]]; then
+      echo "build-rootfs: ${qemu} is required to configure ${DEB_ARCH} packages" >&2
+      exit 1
+    fi
+    sudo cp "$qemu" "${dir}/usr/bin/"
+  fi
+
+  # A resolv.conf that resolves, restored to the empty bind target afterwards.
+  sudo cp /etc/resolv.conf "${dir}/etc/resolv.conf"
+
+  sudo mount --bind /dev "${dir}/dev"
+  sudo mount -t proc proc "${dir}/proc"
+  # sysfs is optional: apt and dpkg do not need it, and a container without
+  # CAP_SYS_ADMIN can bind /dev and mount /proc but not mount sysfs.
+  sudo mount -t sysfs sysfs "${dir}/sys" 2>/dev/null \
+    || log "sysfs not mountable here; continuing without it"
+  log "installing ${CONTAINER_PACKAGES[*]} in ${DEB_ARCH} chroot"
+  sudo chroot "${dir}" /usr/bin/env -i \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    DEBIAN_FRONTEND=noninteractive \
+    /usr/bin/apt-get update
+  sudo chroot "${dir}" /usr/bin/env -i \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    DEBIAN_FRONTEND=noninteractive \
+    /usr/bin/apt-get install -y --no-install-recommends "${CONTAINER_PACKAGES[@]}"
+
+  sudo umount -l "${dir}/sys" 2>/dev/null || true
+  sudo umount -l "${dir}/proc" 2>/dev/null || true
+  sudo umount -l "${dir}/dev" 2>/dev/null || true
+
+  sudo rm -f "${dir}/usr/bin/$(basename "${qemu:-none}")" 2>/dev/null || true
+  sudo truncate -s 0 "${dir}/etc/resolv.conf"
+}
+
 # Installs gVisor into a staged rootfs, or explains why it cannot.
 #
 # The tarball carries `runsc`, `containerd-shim-runsc-v1` and `gvisor-bin/`: runsc
@@ -190,6 +250,7 @@ build_tarball() {
 
   if [[ "${WITH_RUNSC}" == 1 ]]; then
     install_runsc "${dir}"
+    install_container_packages "${dir}"
   fi
 
   log "pruning ${name}"
@@ -321,8 +382,9 @@ fi
 
 if want_tier container; then
   WITH_RUNSC=1
-  build_tarball debian-container \
-    "${CORE_PACKAGES[@]}" "${EXTENDED_PACKAGES[@]}" "${CONTAINER_PACKAGES[@]}"
+  # The base set only: the engines come in through the chroot install below, which
+  # build_tarball runs before pruning.
+  build_tarball debian-container "${CORE_PACKAGES[@]}" "${EXTENDED_PACKAGES[@]}"
 fi
 
 log "checksums"
@@ -339,21 +401,35 @@ log "checksums"
 # and append the fresh hashes. Each filename then appears exactly once, with the hash
 # of the file actually on disk — which is what `sha256sum -c` proves.
 ( cd "${OUT}" || exit 1
+  # Whatever this run actually wrote. `--tiers container` produces one tarball, and a
+  # hardcoded pair made `sha256sum` fail on the missing names and left the previous
+  # run's lines behind.
+  produced=()
+  for tier in core extended container; do
+    f="debian-${tier}-${ARCH}.tar.gz"
+    [ -f "${f}" ] && produced+=("${f}")
+  done
+  if [ ${#produced[@]} -eq 0 ]; then
+    echo "build-rootfs: no tarball was produced" >&2
+    exit 1
+  fi
+
   if [ -f SHA256SUMS ]; then
-    # Drop a line for a file that is not here (a stale architecture), and a line for
-    # a file this run is about to rewrite (its hash is about to change).
     : > SHA256SUMS.keep
     while read -r _ name; do
       [ -z "${name}" ] && continue
       [ -f "${name}" ] || continue
-      case "${name}" in
-        "debian-core-${ARCH}.tar.gz"|"debian-extended-${ARCH}.tar.gz") continue ;;
-      esac
+      skip=0
+      for p in "${produced[@]}"; do
+        [ "${name}" = "${p}" ] && skip=1
+      done
+      [ "${skip}" = 1 ] && continue
       grep "[[:space:]]${name}\$" SHA256SUMS >> SHA256SUMS.keep 2>/dev/null || true
     done < SHA256SUMS
     mv SHA256SUMS.keep SHA256SUMS
   fi
-  sha256sum "debian-core-${ARCH}.tar.gz" "debian-extended-${ARCH}.tar.gz" >> SHA256SUMS
+
+  sha256sum "${produced[@]}" >> SHA256SUMS
   sort -k2 SHA256SUMS -o SHA256SUMS
   cat SHA256SUMS
 )
