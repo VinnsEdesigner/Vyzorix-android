@@ -129,6 +129,17 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # `:app:buildVyzorixCli` cross-compiles the container CLI, so the runner needs
+      # the AArch64/ARMhf toolchains. Without them the task dies with
+      # "aarch64-linux-gnu-g++ not found", which reads as a code break: this workflow
+      # has been red on main since 2026-11-15 for exactly that reason.
+      - name: Install cross-compilers for the container CLI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
+
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
@@ -161,6 +172,17 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      # `:app:buildVyzorixCli` cross-compiles the container CLI, so the runner needs
+      # the AArch64/ARMhf toolchains. Without them the task dies with
+      # "aarch64-linux-gnu-g++ not found", which reads as a code break: this workflow
+      # has been red on main since 2026-11-15 for exactly that reason.
+      - name: Install cross-compilers for the container CLI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
 
       # The same task AGENTS.md tells every contributor to run before committing.
       - name: Run the gate
