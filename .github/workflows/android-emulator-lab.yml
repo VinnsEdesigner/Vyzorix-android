@@ -1,25 +1,36 @@
 name: android-emulator-lab
 
-# Boots real emulators on one runner, installs the debug APK into each, and proves
-# it launches. This is the question android-ci cannot answer: that workflow compiles
-# and runs JVM tests; this one says whether the APK actually installs and starts on
-# a device.
+# Boots real emulators, installs the debug APK into each, and proves it launches.
+# This is the question android-ci cannot answer: that workflow compiles and runs JVM
+# tests; this one says whether the APK actually installs and starts on a device.
 #
 # The recipe is the one AGENTS.md documents for this repo — an x86_64 system image
 # with swiftshader and no window — repeated N times on consecutive ports by
 # scripts/run-emulator-farm.sh. The image defaults to API 33, which the service is
-# also verified on; AGENTS.md's API 28 is the other validated point. Acceleration is detected at runtime: GitHub's ubuntu
-# runners expose /dev/kvm, the KVM-less dev sandbox falls back to TCG, and the boot
-# timeout is sized for the slow path.
+# also verified on; AGENTS.md's API 28 is the other validated point. Acceleration is
+# detected at runtime: GitHub's ubuntu runners expose /dev/kvm, the KVM-less dev
+# sandbox falls back to TCG, and the boot timeout is sized for the slow path.
 #
-# Four emulators on a standard 4 vCPU / 16 GB runner is the practical ceiling. Past
-# that, use a matrix of jobs (one emulator each) instead of raising the count.
+# ## Why shards rather than a bigger count
+#
+# A standard runner is 4 vCPU / 16 GB / ~14 GB of disk, and an API 33 emulator wants
+# ~2 GB of guest RAM plus its own process. Four is what fits; ten would need ~27 GB
+# of RAM and ~30 GB of disk. So `emulators` is the *total* and `per-runner` is the
+# density, and the plan job splits the total into shards that run as separate jobs.
+# Ten emulators is therefore three jobs (4 + 4 + 2), not one job of ten.
+#
+# Concurrency is the limit above that: a Free account runs 20 jobs at once, so the
+# practical ceiling here is 20 shards x 4 = 80 emulators.
 
 on:
   workflow_dispatch:
     inputs:
       emulators:
-        description: 'Emulators to boot on the runner'
+        description: 'Total emulators across all shards'
+        type: number
+        default: 4
+      per-runner:
+        description: 'Emulators per runner (max 4 on a standard runner)'
         type: number
         default: 4
       api-level:
@@ -44,8 +55,50 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: plan — shard the emulators
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      api: ${{ steps.plan.outputs.api }}
+    steps:
+      - name: Decide the shards
+        id: plan
+        env:
+          TOTAL: ${{ inputs.emulators || 4 }}
+          PER_RUNNER: ${{ inputs['per-runner'] || 4 }}
+          API: ${{ inputs['api-level'] || 33 }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          total = int(os.environ["TOTAL"])
+          per = int(os.environ["PER_RUNNER"])
+          api = int(os.environ["API"])
+
+          # The runner is 4 vCPU / 16 GB whichever way you ask; more than four
+          # emulators per runner does not fit and only makes the run slower and
+          # likelier to fail. Clamp rather than let it look like a tuning knob.
+          if per > 4:
+              print(f"::warning::per-runner={per} exceeds what a 4 vCPU / 16 GB runner "
+                    f"can host; clamping to 4. Use more shards instead.")
+              per = 4
+          if per < 1 or total < 1:
+              raise SystemExit("emulators and per-runner must be >= 1")
+
+          shards = [
+              {"shard": i // per, "offset": i, "count": min(per, total - i)}
+              for i in range(0, total, per)
+          ]
+          print(f"::notice::{total} emulator(s) in {len(shards)} shard(s): "
+                + ", ".join(f"{s['count']} on shard {s['shard']}" for s in shards))
+          print("matrix=" + json.dumps({"include": shards}))
+          print(f"api={api}")
+          PY
+
   build-apk:
     name: build — debug APK (x86_64)
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -89,13 +142,17 @@ jobs:
           retention-days: 7
 
   emulator-lab:
-    name: lab — ${{ inputs.emulators || 4 }} emulators, API ${{ inputs['api-level'] || 33 }}
-    needs: build-apk
+    name: lab — shard ${{ matrix.shard }} · ${{ matrix.count }} emulators · API ${{ needs.plan.outputs.api }}
+    needs: [plan, build-apk]
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     env:
-      EMULATOR_COUNT: ${{ inputs.emulators || 4 }}
-      API_LEVEL: ${{ inputs['api-level'] || 33 }}
+      EMULATOR_COUNT: ${{ matrix.count }}
+      AVD_OFFSET: ${{ matrix.offset }}
+      API_LEVEL: ${{ needs.plan.outputs.api }}
       LAB_RESULTS: ${{ github.workspace }}/lab-results
     steps:
       - uses: actions/checkout@v4
@@ -174,13 +231,14 @@ jobs:
           scripts/run-emulator-farm.sh \
             --count "$EMULATOR_COUNT" \
             --api "$API_LEVEL" \
+            --avd-prefix "lab${AVD_OFFSET}-" \
             --apk "$apk"
 
       - name: Summary
         if: always()
         run: |
           {
-            echo "### Emulator lab"
+            echo "### Emulator lab — shard ${{ matrix.shard }} (${{ matrix.count }} emulators)"
             echo '```'
             cat "$LAB_RESULTS/summary.txt" 2>/dev/null || echo "no summary produced"
             echo '```'
@@ -195,7 +253,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: emulator-lab-results
+          name: emulator-lab-results-${{ matrix.shard }}
           path: |
             lab-results/summary.txt
             lab-results/screen-*.png
