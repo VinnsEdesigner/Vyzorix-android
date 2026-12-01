@@ -70,7 +70,7 @@ jobs:
           API: ${{ inputs['api-level'] || 33 }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
+          import json, os, sys
 
           total = int(os.environ["TOTAL"])
           per = int(os.environ["PER_RUNNER"])
@@ -79,9 +79,11 @@ jobs:
           # The runner is 4 vCPU / 16 GB whichever way you ask; more than four
           # emulators per runner does not fit and only makes the run slower and
           # likelier to fail. Clamp rather than let it look like a tuning knob.
+          # Announcements go to stderr: stdout is redirected into $GITHUB_OUTPUT, and
+          # a `::notice::` written there is parsed as a malformed output instead.
           if per > 4:
               print(f"::warning::per-runner={per} exceeds what a 4 vCPU / 16 GB runner "
-                    f"can host; clamping to 4. Use more shards instead.")
+                    f"can host; clamping to 4. Use more shards instead.", file=sys.stderr)
               per = 4
           if per < 1 or total < 1:
               raise SystemExit("emulators and per-runner must be >= 1")
@@ -91,7 +93,8 @@ jobs:
               for i in range(0, total, per)
           ]
           print(f"::notice::{total} emulator(s) in {len(shards)} shard(s): "
-                + ", ".join(f"{s['count']} on shard {s['shard']}" for s in shards))
+                + ", ".join(f"{s['count']} on shard {s['shard']}" for s in shards),
+                file=sys.stderr)
           print("matrix=" + json.dumps({"include": shards}))
           print(f"api={api}")
           PY
