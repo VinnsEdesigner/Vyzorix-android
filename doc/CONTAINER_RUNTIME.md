@@ -152,33 +152,51 @@ Unit tests (`tests/android-core/unit/...`) assert, and the gate enforces:
 ## Measured on the emulator: gVisor cannot run on Android
 
 The container tier was built for `x86_64` and its binaries were run **inside the
-Android user space** of the API 33 emulator, not just on the build host:
+Android user space** of the API 33 emulator, as root, one obstacle at a time. The
+point of doing it there rather than on the build host is that the build host proves
+nothing about Android.
+
+**Wall 1 — the binary runs.** Not a problem:
 
 ```
 $ adb shell /data/local/tmp/runsc --version
 runsc version release-20261123.2
-spec: 1.2.1                       # the binary runs
-
-$ adb shell 'unshare -U true'; echo $?
-1                                 # EINVAL — no user namespaces
-
-$ adb shell 'unshare -m true'
-unshare: Invalid argument         # no mount namespaces either
-
-$ adb shell 'zcat /proc/config.gz | grep -E "CONFIG_USER_NS|CONFIG_PID_NS"'
-# CONFIG_USER_NS is not set
-# CONFIG_PID_NS is not set
 ```
 
-Android's kernel is built without the namespaces every container runtime needs. So
-`runsc` executes and can never create a sandbox, and neither can podman or rootless
-docker — this is a kernel configuration fact, not a packaging gap, and no amount of
-work in this repository changes it.
+**Wall 2 — the PID namespace is not required.** The spec is accepted without one:
 
-The probe reflects that: an absent `/proc/sys/user/max_user_namespaces` is a
-**refusal**, not "unknown". Before this was measured the probe reported gVisor as
-available on a device where it can never start, which is the worst of the three
-possible answers.
+```
+$ adb shell ./runsc ... run --bundle=... t-nopid
+cannot set up cgroup for root: open /dev/cpuset/t-nopid/cpuset.cpus: no such file
+```
+
+That error is progress: mount, ipc and uts namespaces were created (`CONFIG_NAMESPACES=y`,
+`CONFIG_UTS_NS=y`, `CONFIG_NET_NS=y`), and the failure is Android's cgroup v1 layout.
+
+**Wall 3 — cgroups are skippable.** `runsc` carries an `--ignore-cgroups` flag:
+
+```
+$ adb shell ./runsc ... --ignore-cgroups run --bundle=... t2
+cannot create gofer process: failed to open /proc/self/uid_map:
+open /proc/self/uid_map: no such file or directory
+```
+
+**Wall 4 — user namespaces, and there is no way past this one.**
+
+```
+$ adb shell 'zcat /proc/config.gz | grep USER_NS'
+# CONFIG_USER_NS is not set
+```
+
+`/proc/self/uid_map` exists only when the kernel is built with user namespaces. The
+gofer opens it unconditionally to decide whether it needs host RPCs, so no flag,
+annotation or OCI setting replaces it. `CONFIG_USER_NS` is a compile-time decision,
+which means the answer is not "gVisor has no user-space mode" — gVisor *is* user
+space — but that a user-space kernel still needs the host kernel to provide
+namespaces as the walls it lives inside. Android does not build those walls.
+
+Note this is not SELinux and not `userdebug` laxness: as root the mount namespace
+works (`unshare -m` exits 0), so the block is the kernel configuration itself.
 
 What remains true: the toggle, the state machine, the fail-closed rules and the
 launcher are correct and tested; and `docker run -v` inside the container remains
