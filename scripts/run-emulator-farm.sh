@@ -91,6 +91,15 @@ else
   ACCEL_NAME=tcg
 fi
 log "acceleration: $ACCEL_NAME (count=$COUNT, image=$IMAGE)"
+env | grep -i '^ANDROID' | sort || true
+
+# avdmanager and the emulator do not search the same directories: avdmanager honours
+# ANDROID_SDK_HOME/.android while the emulator looks in ANDROID_SDK_HOME/avd. Pin one
+# location for both instead of depending on which tool's default wins.
+AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+mkdir -p "$AVD_HOME"
+export ANDROID_AVD_HOME="$AVD_HOME"
+log "AVD home: $AVD_HOME"
 
 # ------------------------------------------------------------------ one-time setup
 sdkmanager_bin="$(command -v sdkmanager || true)"
@@ -119,9 +128,23 @@ for i in $(seq 0 $((COUNT - 1))); do
   if ! avd_out=$("$avdmanager_bin" create avd -n "$avd" -k "$IMAGE" -d pixel --force 2>&1 <<<"no"); then
     echo "avdmanager create failed for $avd:" >&2
     printf '%s\n' "$avd_out" >&2
-    echo "known AVDs:" >&2
-    "$EMULATOR" -list-avds >&2 || true
     exit 1
+  fi
+
+  # If the emulator cannot see what avdmanager just wrote, follow the .ini rather
+  # than guessing which directory won.
+  if ! "$EMULATOR" -list-avds 2>/dev/null | grep -qx "$avd"; then
+    ini=$(find "$HOME" "$ANDROID_HOME" "${ANDROID_SDK_HOME:-/nonexistent}" \
+            -maxdepth 4 -name "$avd.ini" 2>/dev/null | head -1)
+    if [[ -n "$ini" ]]; then
+      export ANDROID_AVD_HOME="$(dirname "$ini")"
+      echo "  avdmanager wrote to $ANDROID_AVD_HOME; pointing the emulator there"
+    else
+      echo "avdmanager reported success but no $avd.ini exists:" >&2
+      printf '%s\n' "$avd_out" >&2
+      ls -la "$AVD_HOME" >&2 || true
+      exit 1
+    fi
   fi
 
   # API 30+ images want ~2 GB of guest RAM to boot; the older ones are happy with
