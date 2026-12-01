@@ -2,6 +2,7 @@ package com.vyzorix.container.runtime
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.vyzorix.container.ProotLauncher
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -12,9 +13,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * The command line and the OCI spec are the contract with gVisor: a flag in the wrong
- * place is a sandbox that starts without the bridge socket, or one that tries to manage
- * the host's network. Both are asserted here rather than discovered on a device.
+ * The command line and the OCI spec are the contract with gVisor.
+ *
+ * Every assertion here corresponds to a failure measured on an Android 13 emulator:
+ * a missing flag did not fail fast, it produced a sandbox that started and then
+ * exited with a message about something else.
  */
 @RunWith(RobolectricTestRunner::class)
 class RunscLauncherTest {
@@ -30,22 +33,31 @@ class RunscLauncherTest {
     }
 
     @Test
-    fun `runsc runs inside proot, on the ptrace platform, with host networking`() {
+    fun `runsc runs natively, on the ptrace platform, with host networking`() {
         val request = RunscLauncher.loginShellRequest(context, token = "t0ken")
-        val args = request.arguments
+        val binary = RunscLauncher.binary(context).absolutePath
 
-        // proot must come first: runsc is a glibc binary that needs the Debian tree.
-        assertTrue(request.executable, request.executable.endsWith("libproot.so"))
-        assertTrue(args.contains(RunscLauncher.BINARY_IN_CONTAINER))
-        assertTrue(args.contains("--platform=ptrace"))
-        assertTrue(args.contains("--network=host"))
-        assertTrue(args.contains("--root=${RunscLauncher.STATE_IN_CONTAINER}"))
-        assertTrue(args.contains("--bundle=${RunscLauncher.BUNDLE_IN_CONTAINER}"))
-        assertTrue(args.contains(RunscLauncher.SHELL_CONTAINER_ID))
+        // No proot: runsc is a static binary and Android execs it directly. Wrapping it
+        // would put a second syscall interceptor under the one doing the intercepting.
+        assertEquals(binary, request.executable)
+        assertEquals(binary, request.arguments.first())
+        assertFalse(request.arguments.contains("-r"))
+        assertTrue(request.environment.isEmpty())
+
+        val args = request.arguments
+        assertTrue(args.toString(), args.contains("--platform=ptrace"))
+        assertTrue(args.toString(), args.contains("--network=host"))
+        // Android has no /dev/cpuset/<id>/cpuset.cpus; without this the boot fails.
+        assertTrue(args.toString(), args.contains("--ignore-cgroups"))
         assertTrue(
-            "proot's rootfs must be set before runsc is named",
-            args.indexOf("-r") < args.indexOf(RunscLauncher.BINARY_IN_CONTAINER),
+            args.toString(),
+            args.contains("--root=" + RunscLauncher.stateDir(context).absolutePath),
         )
+        assertTrue(
+            args.toString(),
+            args.contains("--bundle=" + RunscLauncher.bundleDir(context).absolutePath),
+        )
+        assertTrue(args.toString(), args.contains(RunscLauncher.SHELL_CONTAINER_ID))
     }
 
     @Test
@@ -53,21 +65,16 @@ class RunscLauncherTest {
         val request = RunscLauncher.loginShellRequest(context, token = "secret-token")
 
         assertFalse(request.arguments.any { it.contains("secret-token") })
-        assertFalse(
-            "the token must not ride in the environment runsc itself is started with",
-            request.environment.any { it.contains("secret-token") },
-        )
+        assertTrue("nothing is passed in the outer environment", request.environment.isEmpty())
         val env = bundleSpec().getJSONObject("process").getJSONArray("env").toString()
         assertTrue(env, env.contains("VYZORIX_BRIDGE_TOKEN=secret-token"))
     }
 
     @Test
     fun `the spec does not mount over tmp, where the bridge socket lives`() {
-        val spec = RunscLauncher.ociSpec(listOf("/bin/bash"), emptyList(), "/root")
+        val spec = RunscLauncher.ociSpec("/rootfs", listOf("/bin/bash"), emptyList(), "/root")
         val destinations = mountDestinations(spec)
 
-        // A tmpfs on /tmp would hide /tmp/android.sock and every API call from inside
-        // the container would fail with ENOENT.
         assertFalse(destinations.toString(), destinations.contains("/tmp"))
         assertTrue(destinations.toString(), destinations.contains("/proc"))
         assertTrue(destinations.toString(), destinations.contains("/dev/pts"))
@@ -75,17 +82,22 @@ class RunscLauncherTest {
     }
 
     @Test
-    fun `the sandbox root is the debian tree rather than a copy of it`() {
-        val spec = RunscLauncher.ociSpec(listOf("/bin/bash"), emptyList(), "/root")
+    fun `the spec mounts a cgroup, which dockerd requires`() {
+        val spec = RunscLauncher.ociSpec("/rootfs", listOf("/bin/sh"), emptyList(), "/")
+        val destinations = mountDestinations(spec)
 
-        assertEquals("/", spec.getJSONObject("root").getString("path"))
-        assertEquals("/root", spec.getJSONObject("process").getString("cwd"))
-        assertTrue(spec.getJSONObject("process").getBoolean("terminal"))
+        // Without this dockerd exits with "Devices cgroup isn't mounted".
+        assertTrue(destinations.toString(), destinations.contains("/sys/fs/cgroup"))
     }
 
     @Test
-    fun `the spec declares no network namespace, because runsc joins the host's`() {
-        val spec = RunscLauncher.ociSpec(listOf("/bin/bash"), emptyList(), "/root")
+    fun `the sandbox is rooted at the debian tree and names no pid or network namespace`() {
+        val rootfs = ProotLauncher.rootfs(context).absolutePath
+        RunscLauncher.loginShellRequest(context, token = "t")
+        val spec = bundleSpec()
+
+        assertEquals(rootfs, spec.getJSONObject("root").getString("path"))
+
         val namespaces = spec.getJSONObject("linux").getJSONArray("namespaces")
         val types =
             (0 until namespaces.length()).map {
@@ -94,9 +106,26 @@ class RunscLauncherTest {
                         it,
                     ).getString("type")
             }
-
+        // Android has neither PID_NS nor USER_NS, and host networking means no netns.
+        assertFalse(types.toString(), types.contains("pid"))
         assertFalse(types.toString(), types.contains("network"))
-        assertTrue(types.toString(), types.contains("pid"))
+        assertFalse(types.toString(), types.contains("user"))
+        assertTrue(types.toString(), types.contains("mount"))
+    }
+
+    @Test
+    fun `the capability set includes the ones runc and dockerd cannot start without`() {
+        val spec = RunscLauncher.ociSpec("/rootfs", listOf("/bin/sh"), emptyList(), "/")
+        val caps = spec.getJSONObject("process").getJSONObject("capabilities")
+
+        for (kind in listOf("bounding", "effective", "permitted", "inheritable", "ambient")) {
+            val set = caps.getJSONArray(kind).toString()
+            // CAP_SYS_RESOURCE: runc raises NPROC/NOFILE on start and gVisor refuses
+            // without it — "error setting rlimit type 6: operation not permitted".
+            assertTrue("$kind must carry CAP_SYS_RESOURCE: $set", set.contains("CAP_SYS_RESOURCE"))
+            assertTrue("$kind must carry CAP_SYS_ADMIN: $set", set.contains("CAP_SYS_ADMIN"))
+            assertTrue("$kind must carry CAP_CHOWN: $set", set.contains("CAP_CHOWN"))
+        }
     }
 
     @Test
@@ -129,13 +158,20 @@ class RunscLauncherTest {
     }
 
     @Test
-    fun `the bundle is written where the container can already see it`() {
+    fun `the bundle and state live in app storage, not the container's view`() {
         RunscLauncher.loginShellRequest(context, token = "t")
 
         val bundle = RunscLauncher.bundleDir(context)
         assertTrue(File(bundle, "config.json").isFile)
-        // Under the overlay, which is already bound to /opt: no new bind, no new path.
-        assertTrue(bundle.absolutePath, bundle.absolutePath.contains("overlay"))
+        // runsc is native, so it needs ordinary writable paths; the overlay is for the
+        // container's own filesystem.
+        assertTrue(bundle.absolutePath, bundle.absolutePath.startsWith(context.filesDir.path))
+        assertTrue(
+            RunscLauncher
+                .stateDir(context)
+                .absolutePath
+                .startsWith(context.filesDir.path),
+        )
     }
 
     @Test

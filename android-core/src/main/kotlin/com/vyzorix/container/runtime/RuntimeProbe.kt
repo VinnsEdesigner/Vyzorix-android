@@ -57,8 +57,12 @@ data class RuntimeAvailability(
  *    nothing can run, because the kernel is built with `CONFIG_USER_NS` and
  *    `CONFIG_PID_NS` unset. Treating an unreadable knob as "unknown, carry on" made
  *    the probe report gVisor as available on a device where it can never start.
- * 3. **That it actually runs.** Present and executable is not the same as runnable:
- *    a binary built for another libc, or one whose interpreter is missing, fails here.
+ * 3. **Root.** `runsc` refuses to start a rootless container on a kernel with no user
+ *    namespaces — "unable to run a rootless container without userns" — and there is
+ *    no way to satisfy that as an ordinary app uid. Measured on the emulator: the same
+ *    binary that boots a sandbox as root refuses as `shell`, before it creates
+ *    anything.
+ * 4. **That it actually runs.** Present and executable is not the same as runnable.
  *
  * This does not boot a sandbox. Doing so on a status call would cost seconds and a
  * sandbox's worth of memory; the three checks above are what distinguishes "cannot
@@ -70,6 +74,16 @@ object RuntimeProbe {
     /** The sysctl that decides whether a sandbox can be created at all. */
     const val MAX_USER_NAMESPACES = "/proc/sys/user/max_user_namespaces"
 
+    /**
+     * The uid the probe judges against.
+     *
+     * A property rather than a parameter on every call path, because the API handlers
+     * reach the probe through [com.vyzorix.container.ContainerLauncher] and have no
+     * way to pass one. Tests replace it; production never does.
+     */
+    @Volatile
+    var uidProvider: () -> Int = { android.os.Process.myUid() }
+
     /** Where the binary would be, whether or not it is there. */
     fun binary(context: Context): File =
         File(ProotLauncher.rootfs(context), BINARY_IN_CONTAINER.trimStart('/'))
@@ -78,6 +92,7 @@ object RuntimeProbe {
         context: Context,
         probe: VersionProbe = ProcessVersionProbe,
         sysctl: (String) -> String? = ::readFirstLine,
+        uid: (() -> Int)? = null,
     ): RuntimeAvailability {
         val binary = binary(context)
         if (!binary.isFile || !binary.canExecute()) {
@@ -86,6 +101,20 @@ object RuntimeProbe {
                 reason =
                     "runsc is not installed in the rootfs ($BINARY_IN_CONTAINER), so the " +
                         "gVisor runtime cannot be enabled",
+                runscPath = binary.absolutePath,
+            )
+        }
+
+        // Root, before the namespace checks: on a device with the binary but no root
+        // the namespace answer is academic, and "needs root" is the sentence the
+        // operator can act on.
+        val effectiveUid = (uid ?: uidProvider)()
+        if (effectiveUid != 0) {
+            return RuntimeAvailability(
+                available = false,
+                reason =
+                    "gVisor needs root on Android: runsc refuses a rootless container " +
+                        "without user namespaces, and this process runs as uid $effectiveUid",
                 runscPath = binary.absolutePath,
             )
         }

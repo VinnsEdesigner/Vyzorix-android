@@ -21,37 +21,46 @@ operator instruction.
 ## The layering
 
 ```
-Android app (unprivileged, own uid, own SELinux domain)
-└── proot                  filesystem view + faked uid 0
-    └── runsc              user-space kernel: intercepts and implements syscalls
-        └── dockerd        storage driver vfs, no iptables, no bridge
-            └── containers created inside the sandbox; their volumes are mounts
-                gVisor performs, not mounts the device grants
+Android app process (root)
+└── runsc                 static Go binary, exec'd natively — no proot
+    └── Sentry            gVisor's user-space kernel
+        └── podman        unpacks images in-process, runs OCI containers
+            └── busybox   with `-v /etc:/hostetc` mounted by gVisor
 ```
 
-proot stays in the stack because `runsc` is a glibc binary: it needs the Debian tree
-to load at all. proot provides the view; runsc provides the kernel; docker lives in
-the kernel.
+**There is no proot in this path.** `runsc` is a static binary and Android execs it
+directly; an earlier revision wrapped it in proot on the theory that it needed the
+Debian tree to load, which was wrong twice over — and proot would have put a second
+syscall interceptor underneath the one whose whole job is intercepting syscalls.
 
-`runsc` runs with `--platform=ptrace`, which needs no `/dev/kvm` — the device cannot
-open it anyway — and `--network=host`, which joins the device's network namespace
-instead of building gVisor's isolated netstack.
+`runsc` runs with `--platform=ptrace` (no `/dev/kvm` to open), `--network=host` (gVisor's
+netstack has no route off the device), and `--ignore-cgroups` (Android has no
+`/dev/cpuset/<id>/cpuset.cpus`).
 
 ## Prerequisites
+
+Every row is a failure that was measured, not a guess.
 
 | Requirement | Checked by | If missing |
 |:--|:--|:--|
 | `runsc` at `/usr/lib/vyzorix/runsc/runsc` in the rootfs | `RuntimeProbe` | `runsc is not installed in the rootfs` |
-| User namespaces enabled | `/proc/sys/user/max_user_namespaces` ≠ 0 | `this kernel has user namespaces disabled` |
+| The app runs as **root** | `RuntimeProbe` (uid) | `unable to run a rootless container without userns` |
+| A `/proc/self/ns` entry for the namespaces used | `RuntimeProbe` | `fork/exec /proc/self/exe: invalid argument` |
 | The binary actually runs | `runsc --version` | `runsc is installed but did not run: …` |
+| `--ignore-cgroups` | the launcher | `cannot set up cgroup … /dev/cpuset/…` |
+| A `cgroup` mount at `/sys/fs/cgroup` | the OCI spec | `dockerd: Devices cgroup isn't mounted` |
+| `CAP_SYS_RESOURCE` in the capability set | the OCI spec | `error setting rlimit type 6: operation not permitted` |
+| No `pid` namespace in the spec | the OCI spec | `error creating mount namespace before pivot` |
 
-`runsc` is not in the core rootfs. It is ~60 MB and most devices never use it, so it
-belongs in an optional tier the way `git`/`python3`/`tmux` do. Until that tier exists,
-a device only has it if the rootfs was built with it.
+Android has `cgroup mnt net uts` under `/proc/self/ns` and nothing else: `CONFIG_USER_NS`
+and `CONFIG_PID_NS` are not set in the kernel. The probe checks `/proc/self/ns/<name>`
+because that is the only signal a userspace program has — there is no syscall that asks
+"do you have PID namespaces".
+
+`runsc` is not in the core rootfs; it ships in the opt-in container tier.
 
 The probe does **not** boot a sandbox: that costs seconds and a sandbox's worth of
-memory, which a status call must not spend. The three checks above separate "cannot
-possibly work" from "worth trying".
+memory, which a status call must not spend.
 
 ## The toggle
 
@@ -133,74 +142,71 @@ The daemon is started by the same process that starts the shell
 starts. The trade: dockerd is not restarted if it dies. Its log is
 `/var/log/dockerd.log`.
 
-## What is verified
+## What the tests assert
 
-Unit tests (`tests/android-core/unit/...`) assert, and the gate enforces:
+`tests/android-core/unit/...`, enforced by `./gradlew gate`:
 
-- the argv puts proot first, runsc second, with `--platform=ptrace`, `--network=host`,
-  and the state and bundle paths;
+- runsc is exec'd **natively** — the executable is the binary itself, proot appears
+  nowhere, and nothing is passed in the outer environment;
+- the argv carries `--platform=ptrace`, `--network=host`, `--ignore-cgroups`, and the
+  state and bundle paths, which live in app storage rather than the overlay;
 - the bridge token rides in the sandbox environment and never in argv;
-- the OCI spec does not mount `/tmp`, declares no network namespace, and roots the
-  sandbox at `/`;
+- the OCI spec does not mount `/tmp` (the bridge socket lives there), mounts
+  `/sys/fs/cgroup`, roots the sandbox at the Debian tree, and declares no `pid`,
+  `network` or `user` namespace;
+- the capability set carries `CAP_SYS_RESOURCE` and `CAP_SYS_ADMIN` in all five sets;
 - the docker flags above, and that `dockerd` is backgrounded before `exec`;
 - the store's corruption, unknown-name and atomic-write behaviour;
-- the probe's three refusals, and that a disabled-user-namespace kernel is checked
-  *before* the binary is executed;
+- the probe's four refusals — no binary, **not root**, no user namespaces, binary does
+  not run — each with the reason an operator can act on;
 - the API: refusals write nothing, acceptance becomes effective, and a deleted binary
   is reported as a fallback rather than as success.
 
-## Measured on the emulator: gVisor cannot run on Android
+## Measured on the emulator: it runs
 
-The container tier was built for `x86_64` and its binaries were run **inside the
-Android user space** of the API 33 emulator, as root, one obstacle at a time. The
-point of doing it there rather than on the build host is that the build host proves
-nothing about Android.
-
-**Wall 1 — the binary runs.** Not a problem:
+Android 13 (API 33) x86_64 emulator, Debian 12 rootfs, run as root:
 
 ```
-$ adb shell /data/local/tmp/runsc --version
-runsc version release-20261123.2
+$ runsc --platform=ptrace --network=host --ignore-cgroups --root=… run --bundle=… vyz
+12.15                                   # /etc/debian_version
+Linux vyz 4.19.0-gvisor #1 SMP …        # gVisor's own kernel
+Docker version 20.10.24+dfsg1           # docker CLI
+podman version 4.3.1
 ```
 
-**Wall 2 — the PID namespace is not required.** The spec is accepted without one:
+and the thing the feature exists for:
 
 ```
-$ adb shell ./runsc ... run --bundle=... t-nopid
-cannot set up cgroup for root: open /dev/cpuset/t-nopid/cpuset.cpus: no such file
+$ podman run --rm --network=host --ulimit nofile=1024:1024 \
+      -v /etc:/hostetc:z docker.io/library/busybox cat /hostetc/debian_version
+host /etc/debian_version = 12.15
 ```
 
-That error is progress: mount, ipc and uts namespaces were created (`CONFIG_NAMESPACES=y`,
-`CONFIG_UTS_NS=y`, `CONFIG_NET_NS=y`), and the failure is Android's cgroup v1 layout.
+A bind mount, inside a container, inside gVisor, on Android.
 
-**Wall 3 — cgroups are skippable.** `runsc` carries an `--ignore-cgroups` flag:
+### docker and podman are not equivalent here
 
-```
-$ adb shell ./runsc ... --ignore-cgroups run --bundle=... t2
-cannot create gofer process: failed to open /proc/self/uid_map:
-open /proc/self/uid_map: no such file or directory
-```
+| | |
+|:--|:--|
+| `dockerd` starts | yes — vfs driver, cgroupfs v1, API on `/var/run/docker.sock` |
+| `docker pull` | **no** — `failed to register layer: Error creating mount namespace before pivot` |
+| `podman pull` | yes |
+| `podman run -v` | yes |
 
-**Wall 4 — user namespaces, and there is no way past this one.**
+Docker's layer helper re-executes into a chroot with `pivot_root`, which the sandbox
+refuses. podman unpacks in process, so it works end to end. The docker *client* still
+works against a daemon elsewhere.
 
-```
-$ adb shell 'zcat /proc/config.gz | grep USER_NS'
-# CONFIG_USER_NS is not set
-```
+### The gVisor fork
 
-`/proc/self/uid_map` exists only when the kernel is built with user namespaces. The
-gofer opens it unconditionally to decide whether it needs host RPCs, so no flag,
-annotation or OCI setting replaces it. `CONFIG_USER_NS` is a compile-time decision,
-which means the answer is not "gVisor has no user-space mode" — gVisor *is* user
-space — but that a user-space kernel still needs the host kernel to provide
-namespaces as the walls it lives inside. Android does not build those walls.
+Two patches, both "stop asking for what the kernel is not built with", in
+`VinnsEdesigner/gvisor` (master, `ANDROID.md` describes them):
 
-Note this is not SELinux and not `userdebug` laxness: as root the mount namespace
-works (`unshare -m` exits 0), so the block is the kernel configuration itself.
+1. an absent `/proc/self/{uid,gid}_map` is the identity mapping, not an error;
+2. `startInNS` skips namespaces the kernel lacks, and `MaybeRunAsRoot` says so
+   instead of returning `EINVAL`.
 
-What remains true: the toggle, the state machine, the fail-closed rules and the
-launcher are correct and tested; and `docker run -v` inside the container remains
-impossible on an unrooted Android device by any route this repository can take.
+Neither touches the Sentry: the sandbox was never the problem, the process setup was.
 
 ## Follow-ups
 

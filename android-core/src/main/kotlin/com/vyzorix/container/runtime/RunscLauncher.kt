@@ -10,36 +10,41 @@ import org.json.JSONObject
 /**
  * Builds the `runsc` command line and the OCI bundle it runs.
  *
- * ## The layering, and why it is not a workaround
+ * ## runsc runs natively — there is no proot here
  *
- * `runsc` is a glibc binary that lives in the Debian rootfs, so it cannot be exec'd
- * by the Android app directly — it needs that tree to load its own libraries. proot
- * provides exactly that and nothing more: the filesystem view, with the app's own uid
- * and SELinux domain unchanged.
+ * `runsc` is a **static Go binary** (ELF `ET_EXEC`, no interpreter), so Android can
+ * exec it directly. An earlier revision wrapped it in proot "so it could load the
+ * Debian tree"; that was wrong twice: runsc needs no such thing, and proot would put
+ * a second syscall interceptor underneath a runtime whose whole job is intercepting
+ * syscalls. Measured on an API 33 emulator: `runsc --version` runs from app storage
+ * with nothing wrapped around it.
  *
- * Inside that view, runsc is the kernel. It intercepts the sandbox's syscalls and
- * implements them itself, which is what makes `mount(2)` succeed where proot returns
- * `EPERM`. Docker's containers are then created *inside* the sandbox, so their
- * volumes are mounts gVisor performs rather than mounts the device must grant.
+ * The container's own userland still comes from the Debian rootfs — the gofer serves
+ * it to the Sentry, which is what the sandbox is for.
  *
- * Stated plainly: proot gives the view, runsc gives the kernel, docker lives in the
- * kernel.
+ * ## Why these flags, in this shape
  *
- * ## Where the bundle lives
+ * Each of these was required by a measured failure on the emulator, not chosen:
  *
- * Under the overlay, at `overlay/opt/vyzorix/runsc`, because the overlay is already
- * bound to `/opt` — the bundle is then `/opt/vyzorix/runsc/bundle` inside the
- * container with no new bind, no new privileged path, and nothing outside the tree
- * the container is already allowed to write.
+ *  * `--platform=ptrace` — there is no `/dev/kvm` to open.
+ *  * `--network=host` — gVisor's netstack would give the sandbox a network with no
+ *    route off the device; host mode joins the app's.
+ *  * `--ignore-cgroups` — Android has no `/dev/cpuset/<id>/cpuset.cpus` for runsc to
+ *    configure, and it fails the boot without this.
+ *  * the `cgroup` mount in the spec — `dockerd` exits with "Devices cgroup isn't
+ *    mounted" without it.
+ *  * the capability set, `CAP_SYS_RESOURCE` included — without it runc cannot raise
+ *    `NPROC`/`NOFILE` above their maxima and dies with "error setting rlimit type 6".
+ *  * no `pid` namespace — the kernel has none, and a container that shares the app's
+ *    PID namespace is still a container.
+ *
+ * ## Where the bundle and state live
+ *
+ * App storage, not the overlay: runsc is native, so it needs ordinary writable paths
+ * rather than the container's view of them. The overlay is for the container.
  */
 object RunscLauncher {
     const val BINARY_IN_CONTAINER = "/usr/lib/vyzorix/runsc/runsc"
-
-    /** runsc's own state: container metadata, sockets. Not the container's rootfs. */
-    const val STATE_IN_CONTAINER = "/opt/vyzorix/runsc/state"
-
-    /** The OCI bundle: `config.json` plus the root it names. */
-    const val BUNDLE_IN_CONTAINER = "/opt/vyzorix/runsc/bundle"
 
     const val DOCKERD_IN_CONTAINER = "/usr/bin/dockerd"
     const val DOCKER_SOCKET_IN_CONTAINER = "/var/run/docker.sock"
@@ -55,19 +60,15 @@ object RunscLauncher {
      */
     const val SHELL_CONTAINER_ID = "vyzorix-shell"
 
-    /**
-     * The host directory holding the bundle.
-     *
-     * `overlay/opt/...` rather than `filesDir/...` on purpose: only paths under the
-     * overlay are visible in the container, and the bundle path in argv must be the
-     * container's own view of it.
-     */
-    fun bundleDir(context: Context): File =
-        File(ProotLauncher.overlay(context), "opt/vyzorix/runsc/bundle")
+    /** The runsc binary, installed by the container tier inside the rootfs. */
+    fun binary(context: Context): File =
+        File(ProotLauncher.rootfs(context), BINARY_IN_CONTAINER.trimStart('/'))
 
-    /** The host directory holding runsc's state, beside the bundle. */
-    fun stateDir(context: Context): File =
-        File(ProotLauncher.overlay(context), "opt/vyzorix/runsc/state")
+    /** The directory holding the OCI bundle. Native runsc needs an ordinary path. */
+    fun bundleDir(context: Context): File = File(context.filesDir, "runsc/bundle")
+
+    /** The directory holding runsc's own state, beside the bundle. */
+    fun stateDir(context: Context): File = File(context.filesDir, "runsc/state")
 
     /**
      * The dockerd flags.
@@ -110,16 +111,18 @@ object RunscLauncher {
      * the device, and docker is told not to build a bridge on top of it.
      */
     fun runscArgs(
-        bundleInContainer: String,
+        context: Context,
         containerId: String,
     ): List<String> =
         listOf(
-            BINARY_IN_CONTAINER,
+            binary(context).absolutePath,
             "--platform=ptrace",
             "--network=host",
-            "--root=$STATE_IN_CONTAINER",
+            // Android has no /dev/cpuset/<id>/cpuset.cpus for runsc to configure.
+            "--ignore-cgroups",
+            "--root=" + stateDir(context).absolutePath,
             "run",
-            "--bundle=$bundleInContainer",
+            "--bundle=" + bundleDir(context).absolutePath,
             containerId,
         )
 
@@ -135,6 +138,7 @@ object RunscLauncher {
      * launcher exists to avoid.
      */
     fun ociSpec(
+        rootPath: String,
         args: List<String>,
         env: List<String>,
         workingDir: String,
@@ -146,6 +150,19 @@ object RunscLauncher {
                 .put(mount("devpts", "/dev/pts", "devpts", "nosuid", "noexec", "newinstance"))
                 .put(mount("tmpfs", "/dev/shm", "tmpfs", "nosuid", "noexec", "mode=1777"))
                 .put(mount("sysfs", "/sys", "sysfs", "nosuid", "noexec", "nodev"))
+                // Without a cgroup filesystem here, dockerd exits at startup with
+                // "Devices cgroup isn't mounted" on Android.
+                .put(
+                    mount(
+                        "cgroup",
+                        "/sys/fs/cgroup",
+                        "cgroup",
+                        "nosuid",
+                        "noexec",
+                        "nodev",
+                        "relatime",
+                    ),
+                )
 
         return JSONObject()
             .put("ociVersion", "1.0.2")
@@ -157,30 +174,8 @@ object RunscLauncher {
                     .put("args", JSONArray(args))
                     .put("env", JSONArray(env))
                     .put("cwd", workingDir)
-                    .put(
-                        "capabilities",
-                        JSONObject().put(
-                            "bounding",
-                            JSONArray(
-                                listOf(
-                                    "CAP_CHOWN",
-                                    "CAP_DAC_OVERRIDE",
-                                    "CAP_FOWNER",
-                                    "CAP_FSETID",
-                                    "CAP_KILL",
-                                    "CAP_SETGID",
-                                    "CAP_SETUID",
-                                    "CAP_SETFCAP",
-                                    "CAP_SETPCAP",
-                                    "CAP_NET_BIND_SERVICE",
-                                    "CAP_SYS_CHROOT",
-                                    "CAP_MKNOD",
-                                    "CAP_AUDIT_WRITE",
-                                ),
-                            ),
-                        ),
-                    ),
-            ).put("root", JSONObject().put("path", "/").put("readonly", false))
+                    .put("capabilities", capabilitySet()),
+            ).put("root", JSONObject().put("path", rootPath).put("readonly", false))
             .put("hostname", "vyzorix")
             .put("mounts", mounts)
             .put(
@@ -192,7 +187,10 @@ object RunscLauncher {
                         "namespaces",
                         JSONArray(
                             listOf(
-                                JSONObject().put("type", "pid"),
+                                // No `pid`: Android is built without CONFIG_PID_NS, so
+                                // asking for one makes clone(2) fail with EINVAL and the
+                                // sandbox exits with an exec error. The container shares
+                                // the app's PID namespace — the trade this runtime makes.
                                 JSONObject().put("type", "ipc"),
                                 JSONObject().put("type", "uts"),
                                 JSONObject().put("type", "mount"),
@@ -217,9 +215,52 @@ object RunscLauncher {
         workingDir: String,
     ): File {
         val dir = bundleDir(context).apply { mkdirs() }
-        File(dir, "config.json").writeText(ociSpec(args, env, workingDir).toString(2))
+        File(dir, "config.json").writeText(
+            ociSpec(ProotLauncher.rootfs(context).absolutePath, args, env, workingDir)
+                .toString(2),
+        )
 
         return dir
+    }
+
+    /**
+     * The capabilities the sandbox's processes get.
+     *
+     * `CAP_SYS_RESOURCE` is the one that is easy to miss: runc raises `NPROC` and
+     * `NOFILE` above their inherited maxima on start, and gVisor refuses to raise a
+     * hard limit without it — reported as "error setting rlimit type 6: operation not
+     * permitted", which reads as a gVisor defect rather than a missing capability.
+     */
+    private fun capabilitySet(): JSONObject {
+        val caps =
+            JSONArray(
+                listOf(
+                    "CAP_CHOWN",
+                    "CAP_DAC_OVERRIDE",
+                    "CAP_FOWNER",
+                    "CAP_FSETID",
+                    "CAP_KILL",
+                    "CAP_SETGID",
+                    "CAP_SETUID",
+                    "CAP_SETFCAP",
+                    "CAP_SETPCAP",
+                    "CAP_NET_BIND_SERVICE",
+                    "CAP_NET_RAW",
+                    "CAP_NET_ADMIN",
+                    "CAP_SYS_CHROOT",
+                    "CAP_SYS_ADMIN",
+                    "CAP_SYS_RESOURCE",
+                    "CAP_MKNOD",
+                    "CAP_AUDIT_WRITE",
+                ),
+            )
+
+        return JSONObject()
+            .put("bounding", caps)
+            .put("effective", caps)
+            .put("permitted", caps)
+            .put("inheritable", caps)
+            .put("ambient", caps)
     }
 
     /**
@@ -315,30 +356,12 @@ object RunscLauncher {
         writeBundle(context, shellProcess(tmuxSession, docker), env, workingDir)
 
         return PtyRequest(
-            executable = ProotLauncher.prootBinary(context).absolutePath,
-            arguments = outerArgs(context) + runscArgs(BUNDLE_IN_CONTAINER, SHELL_CONTAINER_ID),
-            environment = ProotLauncher.prootEnv(context),
+            executable = binary(context).absolutePath,
+            arguments = runscArgs(context, SHELL_CONTAINER_ID),
+            // Nothing wrapped around it: runsc is static and reads no environment.
+            environment = emptyList(),
         )
     }
-
-    /**
-     * proot's own arguments, which are the same ones the plain container uses.
-     *
-     * Reusing [ProotLauncher.binds] rather than restating the list is the point: the
-     * closed-world bind set is a security boundary, and a second copy of it would drift.
-     */
-    private fun outerArgs(context: Context): List<String> =
-        buildList {
-            add(ProotLauncher.prootBinary(context).absolutePath)
-            addAll(listOf("--kill-on-exit", "--link2symlink", "-0", "-r"))
-            add(ProotLauncher.rootfs(context).absolutePath)
-            for (bind in ProotLauncher.binds(context)) {
-                add("-b")
-                add(bind)
-            }
-            // runsc resolves its own paths from `/`, not from the caller's cwd.
-            addAll(listOf("-w", "/"))
-        }
 
     private fun mount(
         type: String,

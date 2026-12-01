@@ -30,6 +30,26 @@ class RuntimeProbeTest {
 
     private val namespacesOn: (String) -> String? = { "15000" }
 
+    /** The probe judges the uid; every positive case here is a rooted run. */
+    private val rooted: () -> Int = { 0 }
+
+    @Test
+    fun `an unrooted process is refused, because runsc will not run rootless here`() {
+        installBinary()
+
+        val result =
+            RuntimeProbe.check(
+                context,
+                { ProbeOutcome.Ran("runsc version 1") },
+                namespacesOn,
+                uid = { 10087 },
+            )
+
+        assertFalse(result.available)
+        assertTrue(result.reason, result.reason.contains("needs root"))
+        assertTrue(result.reason, result.reason.contains("10087"))
+    }
+
     @Test
     fun `a missing binary is named as the reason`() {
         val result =
@@ -57,6 +77,7 @@ class RuntimeProbeTest {
                     ProbeOutcome.Ran("should not be reached")
                 },
                 sysctl = { "0" },
+                uid = rooted,
             )
 
         assertFalse(result.available)
@@ -71,7 +92,10 @@ class RuntimeProbeTest {
         // "unknown" reported gVisor as available on a device where it cannot work.
         installBinary()
 
-        val result = RuntimeProbe.check(context, { ProbeOutcome.Ran("runsc version 1") }, { null })
+        val result =
+            RuntimeProbe.check(context, {
+                ProbeOutcome.Ran("runsc version 1")
+            }, { null }, uid = rooted)
 
         assertFalse(result.available)
         assertTrue(result.reason, result.reason.contains("absent"))
@@ -87,6 +111,7 @@ class RuntimeProbeTest {
                 context,
                 { ProbeOutcome.Failed("exit 127: not found") },
                 namespacesOn,
+                uid = rooted,
             )
 
         assertFalse(result.available)

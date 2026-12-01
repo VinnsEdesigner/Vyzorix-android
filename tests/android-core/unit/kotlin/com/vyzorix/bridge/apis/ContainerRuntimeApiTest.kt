@@ -10,10 +10,12 @@ import com.vyzorix.container.runtime.RuntimeProbe
 import com.vyzorix.container.runtime.RuntimeSettingsStore
 import java.io.File
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -28,6 +30,20 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class ContainerRuntimeApiTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
+
+    private val realUid = RuntimeProbe.uidProvider
+
+    @Before
+    fun rootTheProbe() {
+        // gVisor needs root on Android; these tests are about the API, not the device,
+        // so the probe is told the process is rooted.
+        RuntimeProbe.uidProvider = { 0 }
+    }
+
+    @After
+    fun restoreUid() {
+        RuntimeProbe.uidProvider = realUid
+    }
 
     private fun call(
         api: String,
