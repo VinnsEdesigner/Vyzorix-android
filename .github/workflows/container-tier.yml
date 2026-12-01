@@ -42,10 +42,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The package that carries the foreign-arch runners has been renamed across
+      # Ubuntu releases (qemu-user-static -> qemu-user-binfmt -> qemu-user), so the
+      # first one that installs wins rather than the job dying on a name.
       - name: Install debootstrap and the foreign-arch runners
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq debootstrap qemu-user-static binfmt-support bzip2
+          sudo apt-get install -y -qq debootstrap bzip2 binfmt-support
+
+          for pkg in qemu-user-static qemu-user-binfmt qemu-user; do
+            if sudo apt-get install -y -qq "$pkg" 2>/dev/null; then
+              echo "installed $pkg"
+              break
+            fi
+          done
+
+          if ! command -v qemu-aarch64-static >/dev/null && ! command -v qemu-aarch64 >/dev/null; then
+            echo "no qemu user-mode runner; the foreign-arch builds cannot proceed" >&2
+            exit 1
+          fi
+          # debootstrap runs foreign binaries in its second stage, which needs the
+          # binfmt handler, not just the binary.
+          ls /proc/sys/fs/binfmt_misc/ | head
 
       - name: Build the container tier
         run: scripts/build-rootfs.sh --arch ${{ matrix.abi }} --tiers container
@@ -61,9 +80,18 @@ jobs:
 
           rm -rf root && mkdir root && tar -xzf "$tar" -C root
 
+          # The runner binary is `qemu-<arch>-static` on Debian and `qemu-<arch>` on
+          # newer Ubuntu; find whichever exists.
+          qemu_bin() {
+            local name="$1"
+            for candidate in "qemu-${name}-static" "qemu-${name}"; do
+              if command -v "$candidate" >/dev/null; then echo "$candidate"; return 0; fi
+            done
+            return 1
+          }
           case "$abi" in
-            arm64)       qemu=qemu-aarch64-static ;;
-            armeabi-v7a) qemu=qemu-arm-static ;;
+            arm64)       qemu="$(qemu_bin aarch64 || true)" ;;
+            armeabi-v7a) qemu="$(qemu_bin arm || true)" ;;
             *)           qemu= ;;
           esac
           run() { if [ -n "$qemu" ]; then "$qemu" -L root "$@"; else "$@"; fi; }
