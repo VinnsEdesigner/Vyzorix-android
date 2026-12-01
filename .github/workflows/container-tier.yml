@@ -49,7 +49,13 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq debootstrap bzip2 binfmt-support
+          # `debian-archive-keyring` is a Debian package: Ubuntu does not ship the
+          # keyring the script passes to debootstrap, and without it debootstrap
+          # refuses the archive as untrusted.
+          sudo apt-get install -y -qq debootstrap bzip2 binfmt-support debian-archive-keyring
+          test -f /usr/share/keyrings/debian-archive-keyring.gpg || {
+            echo "debian-archive-keyring missing; debootstrap cannot verify the archive" >&2
+            exit 1; }
 
           for pkg in qemu-user-static qemu-user-binfmt qemu-user; do
             if sudo apt-get install -y -qq "$pkg" 2>/dev/null; then
