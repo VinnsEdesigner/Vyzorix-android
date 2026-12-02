@@ -66,6 +66,8 @@ object ContainerRuntimeApi : ApiHandler {
             // Why, in a sentence the operator can act on.
             .put("available", state.availability.available)
             .put("reason", state.availability.reason)
+            // Whether the sandbox is a boundary (root) or just emulation (app uid).
+            .put("unprivileged", state.availability.unprivileged)
             .put("runscVersion", state.availability.version)
             .put("runscPath", state.availability.runscPath)
             // Where the pieces are, so a support call does not need a filesystem listing.

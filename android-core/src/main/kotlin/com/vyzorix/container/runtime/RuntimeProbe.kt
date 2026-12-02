@@ -39,40 +39,38 @@ data class RuntimeAvailability(
     val reason: String,
     val version: String = "",
     val runscPath: String = "",
+    /**
+     * True when `runsc` will run as an ordinary app uid.
+     *
+     * The sandbox then shares the caller's namespaces and root: gVisor's syscall
+     * emulation, none of its host-side isolation. Reported rather than refused,
+     * because it works and the operator should know which one they got.
+     */
+    val unprivileged: Boolean = false,
 )
 
 /**
- * Checks the three things `runsc` needs, in the order that fails fastest.
+ * Checks the two things `runsc` needs, in the order that fails fastest.
  *
  * 1. **The binary.** It is not bundled in the core rootfs — it is ~60 MB and most
  *    devices never use it — so on a device that has not fetched it the answer is a
  *    missing file, not a broken sandbox.
- * 2. **User namespaces.** gVisor creates its sandbox with them, so a kernel without
- *    them cannot run any container runtime at all. Both `max_user_namespaces = 0`
- *    and an *absent* `/proc/sys/user/max_user_namespaces` are refusals: the knob has
- *    existed since Linux 4.6, so its absence means the feature is compiled out, not
- *    that the kernel is old.
+ * 2. **That it actually runs.** Present and executable is not the same as runnable.
  *
- *    Measured on the Android 13 emulator: `runsc --version` succeeds, and then
- *    nothing can run, because the kernel is built with `CONFIG_USER_NS` and
- *    `CONFIG_PID_NS` unset. Treating an unreadable knob as "unknown, carry on" made
- *    the probe report gVisor as available on a device where it can never start.
- * 3. **Root.** `runsc` refuses to start a rootless container on a kernel with no user
- *    namespaces — "unable to run a rootless container without userns" — and there is
- *    no way to satisfy that as an ordinary app uid. Measured on the emulator: the same
- *    binary that boots a sandbox as root refuses as `shell`, before it creates
- *    anything.
- * 4. **That it actually runs.** Present and executable is not the same as runnable.
+ * Root and user namespaces are deliberately *not* refusals. `runsc` with
+ * `--TESTONLY-unsafe-nonroot` stands a sandbox up in the caller's namespaces with no
+ * capabilities at all — which is exactly what an app uid has on Android, where
+ * `CONFIG_USER_NS` is unset. Measured on the API 33 emulator: an ordinary app boots a
+ * sandbox and runs a dynamically linked shell to exit status 0. The trade is isolation,
+ * not availability, so the uid decides [RuntimeAvailability.unprivileged] instead of
+ * deciding whether the runtime may start.
  *
  * This does not boot a sandbox. Doing so on a status call would cost seconds and a
- * sandbox's worth of memory; the three checks above are what distinguishes "cannot
- * possibly work" from "worth trying".
+ * sandbox's worth of memory; the checks above are what distinguishes "cannot possibly
+ * work" from "worth trying".
  */
 object RuntimeProbe {
     const val BINARY_IN_CONTAINER = "/usr/lib/vyzorix/runsc/runsc"
-
-    /** The sysctl that decides whether a sandbox can be created at all. */
-    const val MAX_USER_NAMESPACES = "/proc/sys/user/max_user_namespaces"
 
     /**
      * The uid the probe judges against.
@@ -84,6 +82,9 @@ object RuntimeProbe {
     @Volatile
     var uidProvider: () -> Int = { android.os.Process.myUid() }
 
+    /** True when this process is an ordinary app uid, which selects the non-root flags. */
+    fun unprivileged(): Boolean = uidProvider() != 0
+
     /** Where the binary would be, whether or not it is there. */
     fun binary(context: Context): File =
         File(ProotLauncher.rootfs(context), BINARY_IN_CONTAINER.trimStart('/'))
@@ -91,7 +92,6 @@ object RuntimeProbe {
     fun check(
         context: Context,
         probe: VersionProbe = ProcessVersionProbe,
-        sysctl: (String) -> String? = ::readFirstLine,
         uid: (() -> Int)? = null,
     ): RuntimeAvailability {
         val binary = binary(context)
@@ -105,40 +105,20 @@ object RuntimeProbe {
             )
         }
 
-        // Root, before the namespace checks: on a device with the binary but no root
-        // the namespace answer is academic, and "needs root" is the sentence the
-        // operator can act on.
-        val effectiveUid = (uid ?: uidProvider)()
-        if (effectiveUid != 0) {
-            return RuntimeAvailability(
-                available = false,
-                reason =
-                    "gVisor needs root on Android: runsc refuses a rootless container " +
-                        "without user namespaces, and this process runs as uid $effectiveUid",
-                runscPath = binary.absolutePath,
-            )
-        }
-
-        val namespaces = sysctl(MAX_USER_NAMESPACES)?.trim()
-        if (namespaces == null || namespaces.toIntOrNull() == 0) {
-            return RuntimeAvailability(
-                available = false,
-                reason =
-                    "this kernel does not provide user namespaces " +
-                        "($MAX_USER_NAMESPACES is ${if (namespaces == null) "absent" else "0"}), " +
-                        "so runsc cannot create a sandbox. Android ships this way: " +
-                        "CONFIG_USER_NS is not set.",
-                runscPath = binary.absolutePath,
-            )
-        }
-
+        val unprivileged = (uid ?: uidProvider)() != 0
         return when (val outcome = probe.version(listOf(binary.absolutePath, "--version"))) {
             is ProbeOutcome.Ran ->
                 RuntimeAvailability(
                     available = true,
-                    reason = "available",
+                    reason =
+                        if (unprivileged) {
+                            "available: unprivileged sandbox (syscall emulation, no isolation)"
+                        } else {
+                            "available"
+                        },
                     version = outcome.version,
                     runscPath = binary.absolutePath,
+                    unprivileged = unprivileged,
                 )
 
             is ProbeOutcome.Failed ->
@@ -146,12 +126,10 @@ object RuntimeProbe {
                     available = false,
                     reason = "runsc is installed but did not run: ${outcome.detail}",
                     runscPath = binary.absolutePath,
+                    unprivileged = unprivileged,
                 )
         }
     }
-
-    private fun readFirstLine(path: String): String? =
-        runCatching { File(path).readLines().firstOrNull() }.getOrNull()
 }
 
 /** The real probe: one short-lived process, bounded, with its output captured. */

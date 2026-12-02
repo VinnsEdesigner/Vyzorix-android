@@ -21,7 +21,7 @@ operator instruction.
 ## The layering
 
 ```
-Android app process (root)
+Android app process (app uid on stock, root if available)
 └── runsc                 static Go binary, exec'd natively — no proot
     └── Sentry            gVisor's user-space kernel
         └── podman        unpacks images in-process, runs OCI containers
@@ -34,8 +34,9 @@ Debian tree to load, which was wrong twice over — and proot would have put a s
 syscall interceptor underneath the one whose whole job is intercepting syscalls.
 
 `runsc` runs with `--platform=ptrace` (no `/dev/kvm` to open), `--network=host` (gVisor's
-netstack has no route off the device), and `--ignore-cgroups` (Android has no
-`/dev/cpuset/<id>/cpuset.cpus`).
+netstack has no route off the device), `--ignore-cgroups` (Android has no
+`/dev/cpuset/<id>/cpuset.cpus`), and `--TESTONLY-unsafe-nonroot` when the process is an
+app uid — which on a stock device it always is.
 
 ## Prerequisites
 
@@ -44,18 +45,19 @@ Every row is a failure that was measured, not a guess.
 | Requirement | Checked by | If missing |
 |:--|:--|:--|
 | `runsc` at `/usr/lib/vyzorix/runsc/runsc` in the rootfs | `RuntimeProbe` | `runsc is not installed in the rootfs` |
-| The app runs as **root** | `RuntimeProbe` (uid) | `unable to run a rootless container without userns` |
-| A `/proc/self/ns` entry for the namespaces used | `RuntimeProbe` | `fork/exec /proc/self/exe: invalid argument` |
 | The binary actually runs | `runsc --version` | `runsc is installed but did not run: …` |
+| `--TESTONLY-unsafe-nonroot` when the process is not root | the launcher | `unable to run a rootless container without userns` |
 | `--ignore-cgroups` | the launcher | `cannot set up cgroup … /dev/cpuset/…` |
 | A `cgroup` mount at `/sys/fs/cgroup` | the OCI spec | `dockerd: Devices cgroup isn't mounted` |
 | `CAP_SYS_RESOURCE` in the capability set | the OCI spec | `error setting rlimit type 6: operation not permitted` |
 | No `pid` namespace in the spec | the OCI spec | `error creating mount namespace before pivot` |
 
 Android has `cgroup mnt net uts` under `/proc/self/ns` and nothing else: `CONFIG_USER_NS`
-and `CONFIG_PID_NS` are not set in the kernel. The probe checks `/proc/self/ns/<name>`
-because that is the only signal a userspace program has — there is no syscall that asks
-"do you have PID namespaces".
+and `CONFIG_PID_NS` are not set in the kernel. That is why the launcher passes
+`--TESTONLY-unsafe-nonroot` on an app uid: runsc then skips namespace creation, the
+chroot and the capability work, and stands the sandbox up in the caller's namespaces.
+The probe reports which mode is in effect (`unprivileged` in the API) instead of
+refusing, because both modes run.
 
 `runsc` is not in the core rootfs; it ships in the opt-in container tier.
 
@@ -157,8 +159,10 @@ starts. The trade: dockerd is not restarted if it dies. Its log is
 - the capability set carries `CAP_SYS_RESOURCE` and `CAP_SYS_ADMIN` in all five sets;
 - the docker flags above, and that `dockerd` is backgrounded before `exec`;
 - the store's corruption, unknown-name and atomic-write behaviour;
-- the probe's four refusals — no binary, **not root**, no user namespaces, binary does
-  not run — each with the reason an operator can act on;
+- the probe's two refusals — no binary, and a binary that does not run — each with the
+  reason an operator can act on; and that an app uid is *available* but reported as
+  unprivileged, while uid 0 is not;
+- the launcher passes `--TESTONLY-unsafe-nonroot` for an app uid and not for root;
 - the API: refusals write nothing, acceptance becomes effective, and a deleted binary
   is reported as a fallback rather than as success.
 
@@ -211,44 +215,50 @@ performed by gVisor.
 
 ### The gVisor fork
 
-Two patches, both "stop asking for what the kernel is not built with", in
-`VinnsEdesigner/gvisor` (master, `ANDROID.md` describes them):
+Patches in `VinnsEdesigner/gvisor` (master; `ANDROID.md` describes them in order):
 
 1. an absent `/proc/self/{uid,gid}_map` is the identity mapping, not an error;
 2. `startInNS` skips namespaces the kernel lacks, and `MaybeRunAsRoot` says so
-   instead of returning `EINVAL`.
+   instead of returning `EINVAL`;
+3. every capability-gated step on the non-root path is skipped under
+   `--TESTONLY-unsafe-nonroot` — `SetupRootFS`, the chroot, cap resolution/apply, the
+   pidfd probe, `chown` of stdios;
+4. the Sentry's own seccomp filter is not installed in non-root mode. It is a
+   whitelist whose default action is `SECCOMP_RET_KILL_PROCESS`; the non-root path
+   takes syscalls the root-mode policy does not cover, and the first one killed the
+   sandbox with `SIGSYS` and no log. (This was the "Android's seccomp policy" red
+   herring: the audit code `0x80000000` is gVisor's own default action.)
+5. the gofer serves the bundle rootfs by path in non-root mode. It is not chrooted
+   there, so the hardcoded `mountPath: "/"` served the *device* root instead, and
+   DirectFS got no host FD — reported as `creating root file system: invalid
+   argument`.
 
-Neither touches the Sentry: the sandbox was never the problem, the process setup was.
+## Without root: works, without isolation
 
-## Without root: not possible, and why
-
-This cannot be made to work on a stock, unrooted device, and the reasons are
-measurable rather than a matter of effort:
+Verified on the API 33 emulator as an ordinary app (`u0_a126`, `CapEff 0`, no user
+namespace, app-domain SELinux), with the launcher's exact flags and OCI spec and a
+dynamically linked glibc `/bin/sh` in the rootfs:
 
 ```
-$ adb shell 'unshare -U true'; echo $?      # as the app's uid
-1                                            # EINVAL — no user namespaces
-$ adb shell 'zcat /proc/config.gz | grep USER_NS'
-# CONFIG_USER_NS is not set
+$ run-as com.vyzorix.agent sh -c 'cd files/rt && ./runsc \
+    --TESTONLY-unsafe-nonroot --platform=ptrace --network=host --ignore-cgroups \
+    --root=$PWD/state run --bundle=$PWD/bundle dbg'
+dyn-ok
+W sandbox.go:3174] sandbox "dbg" exited with status 0
 ```
 
-* **`runsc` refuses to start rootless** when the kernel has no user namespaces:
-  `unable to run a rootless container without userns`. There is no flag for this; a
-  rootless runtime bootstraps its isolation from a user namespace, and Android has
-  none.
-* Even with a patched runtime, the app has **no `CAP_SYS_ADMIN`**, so it cannot create
-  a mount namespace (`unshare(CLONE_NEWNS)` → `EPERM`), which is what the sandbox needs
-  to give the container a filesystem.
+What was required was in gVisor, not in the app: the capability-gated setup steps are
+skipped, the Sentry's own seccomp filter is not installed, and the gofer serves the
+bundle rootfs by path. The details are in `ANDROID.md` in the fork.
 
-The probe therefore reports the runtime as unavailable on an unrooted device and names
-the uid, rather than pretending. That is the honest state of this feature: it needs
-root, and says so.
+What this is **not** is a boundary. Without user namespaces the sandbox shares the
+app's namespaces and root, so an escape lands at the app's uid. It is gVisor's syscall
+emulation with the app's own privileges: containers work, isolation does not. The
+`container_runtime` API reports this as `unprivileged: true` so the caller is not
+misled.
 
-**What does work without root** is the container that already exists — proot, in
-`ProotLauncher`. proot translates paths and needs no namespaces at all, which is why
-the shell works on any device. It cannot mount, so it cannot run docker or podman
-images; a proot-based image runner (udocker and friends) is the only route to
-"containers with bind mounts" unrooted, and it is a different runtime, not this one.
+Root remains better where it is available: the same binary, without the flag, keeps
+gVisor's host-side setup and the Sentry's seccomp filter.
 
 ## Follow-ups
 

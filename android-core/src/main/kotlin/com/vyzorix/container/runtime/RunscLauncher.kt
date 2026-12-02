@@ -111,22 +111,36 @@ object RunscLauncher {
      * `--network=host` because the sandbox joins the device's network namespace. The
      * alternative, gVisor's own netstack, gives the sandbox a stack with no route off
      * the device, and docker is told not to build a bridge on top of it.
+     *
+     * `--TESTONLY-unsafe-nonroot` when the process is an app uid, which is always on a
+     * stock device: there are no capabilities to chroot, mount or create namespaces
+     * with, so runsc skips those steps and stands the sandbox up in the caller's
+     * namespaces. Measured on the API 33 emulator: an app uid boots a sandbox and runs
+     * a dynamically linked shell to exit status 0. It is emulation without isolation,
+     * and the flag is named accordingly.
      */
     fun runscArgs(
         context: Context,
         containerId: String,
+        unprivileged: Boolean = RuntimeProbe.unprivileged(),
     ): List<String> =
-        listOf(
-            binary(context).absolutePath,
-            "--platform=ptrace",
-            "--network=host",
+        buildList {
+            add(binary(context).absolutePath)
+            if (unprivileged) {
+                // An app uid has no capabilities and the kernel has no user namespaces,
+                // so runsc stands the sandbox up in the caller's namespaces. That is
+                // syscall emulation, not isolation — the flag's name says so.
+                add("--TESTONLY-unsafe-nonroot")
+            }
+            add("--platform=ptrace")
+            add("--network=host")
             // Android has no /dev/cpuset/<id>/cpuset.cpus for runsc to configure.
-            "--ignore-cgroups",
-            "--root=" + stateDir(context).absolutePath,
-            "run",
-            "--bundle=" + bundleDir(context).absolutePath,
-            containerId,
-        )
+            add("--ignore-cgroups")
+            add("--root=" + stateDir(context).absolutePath)
+            add("run")
+            add("--bundle=" + bundleDir(context).absolutePath)
+            add(containerId)
+        }
 
     /**
      * The OCI runtime spec for one process.

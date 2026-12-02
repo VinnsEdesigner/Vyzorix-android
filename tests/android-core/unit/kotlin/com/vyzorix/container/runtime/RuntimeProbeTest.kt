@@ -12,8 +12,10 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * The probe is what stops a device being configured into a shell it cannot start, so
- * each of its three refusals is exercised: missing binary, no user namespaces, and a
- * binary that will not run.
+ * each refusal is exercised: missing binary, and a binary that will not run.
+ *
+ * Root and user namespaces are not refusals any more: runsc's non-root mode works
+ * without either, so they select a reported flag instead of blocking the runtime.
  */
 @RunWith(RobolectricTestRunner::class)
 class RuntimeProbeTest {
@@ -28,26 +30,40 @@ class RuntimeProbeTest {
         return file
     }
 
-    private val namespacesOn: (String) -> String? = { "15000" }
-
-    /** The probe judges the uid; every positive case here is a rooted run. */
+    /** A rooted run: gVisor's sandbox is a real boundary. */
     private val rooted: () -> Int = { 0 }
 
     @Test
-    fun `an unrooted process is refused, because runsc will not run rootless here`() {
+    fun `an unrooted process is available, and reported as unprivileged`() {
+        // Measured on the API 33 emulator: runsc with --TESTONLY-unsafe-nonroot boots a
+        // sandbox as an app uid, so the uid selects a report flag, not a refusal.
         installBinary()
 
         val result =
             RuntimeProbe.check(
                 context,
                 { ProbeOutcome.Ran("runsc version 1") },
-                namespacesOn,
                 uid = { 10087 },
             )
 
-        assertFalse(result.available)
-        assertTrue(result.reason, result.reason.contains("needs root"))
-        assertTrue(result.reason, result.reason.contains("10087"))
+        assertTrue(result.reason, result.available)
+        assertTrue(result.reason, result.unprivileged)
+        assertTrue(result.reason, result.reason.contains("unprivileged"))
+    }
+
+    @Test
+    fun `a rooted process is available and not marked unprivileged`() {
+        installBinary()
+
+        val result =
+            RuntimeProbe.check(
+                context,
+                { ProbeOutcome.Ran("runsc version 1") },
+                uid = rooted,
+            )
+
+        assertTrue(result.reason, result.available)
+        assertFalse(result.unprivileged)
     }
 
     @Test
@@ -56,50 +72,11 @@ class RuntimeProbeTest {
             RuntimeProbe.check(
                 context,
                 { ProbeOutcome.Failed("must not run") },
-                namespacesOn,
             )
 
         assertFalse(result.available)
         assertTrue(result.reason, result.reason.contains("not installed"))
         assertTrue(result.runscPath, result.runscPath.endsWith("usr/lib/vyzorix/runsc/runsc"))
-    }
-
-    @Test
-    fun `user namespaces being off is checked before the binary is run`() {
-        installBinary()
-        var probed = false
-
-        val result =
-            RuntimeProbe.check(
-                context,
-                probe = {
-                    probed = true
-                    ProbeOutcome.Ran("should not be reached")
-                },
-                sysctl = { "0" },
-                uid = rooted,
-            )
-
-        assertFalse(result.available)
-        assertTrue(result.reason, result.reason.contains("does not provide user namespaces"))
-        assertFalse("the binary must not be exec'd when it cannot work", probed)
-    }
-
-    @Test
-    fun `an absent sysctl is a refusal, because Android ships without user namespaces`() {
-        // Measured on the Android 13 emulator: the file does not exist, CONFIG_USER_NS
-        // is unset, and every container runtime refuses to start. Treating this as
-        // "unknown" reported gVisor as available on a device where it cannot work.
-        installBinary()
-
-        val result =
-            RuntimeProbe.check(context, {
-                ProbeOutcome.Ran("runsc version 1")
-            }, { null }, uid = rooted)
-
-        assertFalse(result.available)
-        assertTrue(result.reason, result.reason.contains("absent"))
-        assertTrue(result.reason, result.reason.contains("CONFIG_USER_NS"))
     }
 
     @Test
@@ -110,7 +87,6 @@ class RuntimeProbeTest {
             RuntimeProbe.check(
                 context,
                 { ProbeOutcome.Failed("exit 127: not found") },
-                namespacesOn,
                 uid = rooted,
             )
 

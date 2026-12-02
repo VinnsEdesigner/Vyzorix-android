@@ -48,10 +48,9 @@ object ContainerLauncher {
         context: Context,
         store: RuntimeSettingsStore = RuntimeSettingsStore.forContext(context),
         probe: VersionProbe = ProcessVersionProbe,
-        sysctl: (String) -> String? = { path -> readSysctl(path) },
     ): State {
         val settings = store.read()
-        val availability = RuntimeProbe.check(context, probe, sysctl)
+        val availability = RuntimeProbe.check(context, probe)
         val effective =
             if (settings.runtime == ContainerRuntime.RUNSC && !availability.available) {
                 ContainerRuntime.PROOT
@@ -76,9 +75,8 @@ object ContainerLauncher {
         identityJson: String? = null,
         store: RuntimeSettingsStore = RuntimeSettingsStore.forContext(context),
         probe: VersionProbe = ProcessVersionProbe,
-        sysctl: (String) -> String? = { path -> readSysctl(path) },
     ): PtyRequest {
-        val state = state(context, store, probe, sysctl)
+        val state = state(context, store, probe)
         if (state.effective == ContainerRuntime.RUNSC) {
             return RunscLauncher.loginShellRequest(
                 context = context,
@@ -96,13 +94,4 @@ object ContainerLauncher {
             identityJson = identityJson,
         )
     }
-
-    /** Reads a `/proc` knob. Split out so a test can answer without a device. */
-    fun readSysctl(path: String): String? =
-        runCatching {
-            java.io
-                .File(path)
-                .readLines()
-                .firstOrNull()
-        }.getOrNull()
 }

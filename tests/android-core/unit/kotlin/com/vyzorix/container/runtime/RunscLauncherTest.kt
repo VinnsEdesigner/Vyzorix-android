@@ -61,6 +61,16 @@ class RunscLauncherTest {
     }
 
     @Test
+    fun `an unprivileged run passes the non-root flag, a rooted one does not`() {
+        // Stock Android is the unprivileged case: no capabilities, no user namespaces.
+        val unprivileged = RunscLauncher.runscArgs(context, "c", unprivileged = true)
+        assertTrue(unprivileged.toString(), unprivileged.contains("--TESTONLY-unsafe-nonroot"))
+
+        val rooted = RunscLauncher.runscArgs(context, "c", unprivileged = false)
+        assertFalse(rooted.toString(), rooted.contains("--TESTONLY-unsafe-nonroot"))
+    }
+
+    @Test
     fun `the bridge token is in the sandbox environment, never in argv`() {
         val request = RunscLauncher.loginShellRequest(context, token = "secret-token")
 
