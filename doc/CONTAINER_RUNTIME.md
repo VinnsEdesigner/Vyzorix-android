@@ -184,18 +184,30 @@ host /etc/debian_version = 12.15
 
 A bind mount, inside a container, inside gVisor, on Android.
 
-### docker and podman are not equivalent here
+### The `docker` CLI works, on podman's engine
 
-| | |
-|:--|:--|
-| `dockerd` starts | yes — vfs driver, cgroupfs v1, API on `/var/run/docker.sock` |
-| `docker pull` | **no** — `failed to register layer: Error creating mount namespace before pivot` |
-| `podman pull` | yes |
-| `podman run -v` | yes |
+dockerd starts, but it cannot unpack image layers here: its layer helper re-executes
+into a chroot and calls `unshare(CLONE_NEWNS)`, and every pull dies with
 
-Docker's layer helper re-executes into a chroot with `pivot_root`, which the sandbox
-refuses. podman unpacks in process, so it works end to end. The docker *client* still
-works against a daemon elsewhere.
+```
+failed to register layer: Error creating mount namespace before pivot
+```
+
+That is not something the launcher can work around — it is inside docker's own image
+path. podman unpacks in process, and `podman system service` serves the **Docker API**
+on a unix socket, so the `docker` CLI is unchanged:
+
+```
+$ docker info --format 'Server: {{.ServerVersion}} driver={{.Driver}}'
+Server: 4.3.1 driver=vfs
+
+$ docker run --rm --network=host -v /etc:/hostetc busybox cat /hostetc/debian_version
+12.15
+```
+
+So the launcher starts `podman system service --time=0 unix:///var/run/docker.sock`
+when docker is enabled, and sets `DOCKER_HOST` to it. `docker run -v` is a bind mount
+performed by gVisor.
 
 ### The gVisor fork
 
@@ -207,6 +219,36 @@ Two patches, both "stop asking for what the kernel is not built with", in
    instead of returning `EINVAL`.
 
 Neither touches the Sentry: the sandbox was never the problem, the process setup was.
+
+## Without root: not possible, and why
+
+This cannot be made to work on a stock, unrooted device, and the reasons are
+measurable rather than a matter of effort:
+
+```
+$ adb shell 'unshare -U true'; echo $?      # as the app's uid
+1                                            # EINVAL — no user namespaces
+$ adb shell 'zcat /proc/config.gz | grep USER_NS'
+# CONFIG_USER_NS is not set
+```
+
+* **`runsc` refuses to start rootless** when the kernel has no user namespaces:
+  `unable to run a rootless container without userns`. There is no flag for this; a
+  rootless runtime bootstraps its isolation from a user namespace, and Android has
+  none.
+* Even with a patched runtime, the app has **no `CAP_SYS_ADMIN`**, so it cannot create
+  a mount namespace (`unshare(CLONE_NEWNS)` → `EPERM`), which is what the sandbox needs
+  to give the container a filesystem.
+
+The probe therefore reports the runtime as unavailable on an unrooted device and names
+the uid, rather than pretending. That is the honest state of this feature: it needs
+root, and says so.
+
+**What does work without root** is the container that already exists — proot, in
+`ProotLauncher`. proot translates paths and needs no namespaces at all, which is why
+the shell works on any device. It cannot mount, so it cannot run docker or podman
+images; a proot-based image runner (udocker and friends) is the only route to
+"containers with bind mounts" unrooted, and it is a different runtime, not this one.
 
 ## Follow-ups
 

@@ -65,7 +65,7 @@ Two directions of traffic, and they are different:
 | `AppProxyRelay.kt` | **does not exist** | §5 lists it; not in the tree |
 | Persistent app storage (`/home/apps`) | **missing, and not bound** | `ProotLauncher.binds` has no `/home` entry — see §5.1 |
 | Supervisor socket | **undefined** | not in the doc; must be designed here |
-| Server app routes (`apps.read`/`apps.write`) | **not started** | §13: scopes exist, no route checks them |
+| Server app routes (`hosted_apps.read` / `devices.shell.write`) | **not started** | §13: scopes exist, no route checks them |
 
 So Layer 3 is genuinely greenfield: no code, and three gaps in the layer *below* it
 that it depends on.
@@ -200,7 +200,7 @@ without asking `StatFs`".
 | **D5** | App registry | one `apps.json` / per-app manifests / both | **Both, one direction:** `apps.json` is authoritative for what runs; a manifest is how an app is *declared* and gets merged in. |
 | **D6** | `web-ui` in v1? | yes / defer to v1.1 | **Defer.** It is not needed for "apps run and are reachable", and §14.2 already suggests deferring the expose work. |
 | **D7** | `app-expose` scope | full wildcard-DNS/TLS proxy in v1 / hotspot + cloud-relay modes only | **Defer the wildcard proxy** (§7.3 calls it "a real project", build last). Ship modes 1 and 2 of §11. |
-| **D8** | Server-side app routes | build `apps.read`/`apps.write` routes now / leave for the server team | **Leave**, and say so. §13: the scopes exist but no route checks them; Layer 3 can be complete and testable without them. |
+| **D8** | Server-side app routes | build `hosted_apps.read` / `devices.shell.write` routes now / leave for the server team | **Leave**, and say so. §13: the scopes exist but no route checks them; Layer 3 can be complete and testable without them. |
 
 ---
 

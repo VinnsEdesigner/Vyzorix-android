@@ -41,9 +41,9 @@ naming the same `ActionUsb` action as the existing `usb` capability:
 
 | API | Action | MinTier |
 |:--|:--|:--|
-| `usb_state` | `usb.attach` | 1 (unrooted) |
-| `usb_attach` | `usb.attach` | 1 (unrooted) |
-| `usb_detach` | `usb.attach` | 1 (unrooted) |
+| `usb_state` | `devices.usb.write` | 1 (unrooted) |
+| `usb_attach` | `devices.usb.write` | 1 (unrooted) |
+| `usb_detach` | `devices.usb.write` | 1 (unrooted) |
 
 `MinTier` is 1 for all three: the `UsbManager` path serves an unrooted device, and
 that is the whole point of the fd route — `/dev/bus/usb` is unreachable there. The

@@ -72,8 +72,8 @@ object ContainerRuntimeApi : ApiHandler {
             .put("bundlePath", RunscLauncher.bundleDir(context).absolutePath)
             .put("statePath", RunscLauncher.stateDir(context).absolutePath)
             .put("settingsPath", store.file().absolutePath)
-            // The daemon's flags, so "why is docker slow / why no bridge" is answerable
-            // from the API rather than from this file's source.
-            .put("dockerArgs", JSONArray(RunscLauncher.dockerArgs()))
+            // The engine's flags, so "which daemon is this / why vfs" is answerable
+            // from the API rather than from the launcher's source.
+            .put("engineArgs", JSONArray(RunscLauncher.engineArgs()))
     }
 }

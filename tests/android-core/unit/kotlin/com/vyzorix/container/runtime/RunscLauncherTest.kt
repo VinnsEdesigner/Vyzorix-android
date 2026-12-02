@@ -129,26 +129,32 @@ class RunscLauncherTest {
     }
 
     @Test
-    fun `docker refuses the host features the sandbox does not have`() {
-        val args = RunscLauncher.dockerArgs()
+    fun `the engine is podman serving the Docker API, not dockerd`() {
+        val args = RunscLauncher.engineArgs()
 
+        // dockerd cannot unpack layers in this sandbox (its helper needs a chroot and
+        // an unshare the sandbox refuses), so the Docker API is served by podman and
+        // the `docker` CLI keeps working.
+        assertEquals(RunscLauncher.PODMAN_IN_CONTAINER, args.first())
+        assertTrue(args.toString(), args.contains("system"))
+        assertTrue(args.toString(), args.contains("service"))
+        assertTrue(
+            args.toString(),
+            args.contains("unix:///var/run/docker.sock"),
+        )
         assertTrue(args.toString(), args.contains("--storage-driver=vfs"))
-        assertTrue(args.toString(), args.contains("--iptables=false"))
-        assertTrue(args.toString(), args.contains("--ip6tables=false"))
-        assertTrue(args.toString(), args.contains("--bridge=none"))
-        assertTrue(args.toString(), args.contains("--ip-forward=false"))
     }
 
     @Test
-    fun `docker starts before the shell, in the same process`() {
+    fun `the engine starts before the shell, in the same process`() {
         val process = RunscLauncher.shellProcess(tmuxSession = null, docker = true)
 
         assertEquals(listOf("/bin/sh", "-c"), process.take(2))
         val script = process.last()
-        assertTrue(script, script.contains(RunscLauncher.DOCKERD_IN_CONTAINER))
+        assertTrue(script, script.contains(RunscLauncher.PODMAN_IN_CONTAINER))
         assertTrue("the daemon must be backgrounded", script.contains("&"))
         assertTrue("the shell must replace sh", script.contains("exec"))
-        assertTrue(script.indexOf("dockerd") < script.indexOf("exec"))
+        assertTrue(script.indexOf("podman") < script.indexOf("exec"))
         assertTrue(script, script.endsWith("/bin/bash --login"))
     }
 

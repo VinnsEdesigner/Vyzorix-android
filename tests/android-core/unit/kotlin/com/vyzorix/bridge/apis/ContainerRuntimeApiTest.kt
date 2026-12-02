@@ -90,7 +90,7 @@ class ContainerRuntimeApiTest {
         assertFalse(state.getBoolean("dockerActive"))
         assertFalse(state.getBoolean("available"))
         assertTrue(state.getString("reason"), state.getString("reason").contains("not installed"))
-        assertTrue(state.has("dockerArgs"))
+        assertTrue(state.has("engineArgs"))
     }
 
     @Test

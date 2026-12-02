@@ -46,9 +46,9 @@ import org.json.JSONObject
 object RunscLauncher {
     const val BINARY_IN_CONTAINER = "/usr/lib/vyzorix/runsc/runsc"
 
-    const val DOCKERD_IN_CONTAINER = "/usr/bin/dockerd"
+    /** podman's CLI, which also serves the Docker API (see [engineArgs]). */
+    const val PODMAN_IN_CONTAINER = "/usr/bin/podman"
     const val DOCKER_SOCKET_IN_CONTAINER = "/var/run/docker.sock"
-    const val DOCKER_DATA_IN_CONTAINER = "/var/lib/docker"
     const val DOCKER_LOG_IN_CONTAINER = "/var/log/dockerd.log"
 
     /**
@@ -71,29 +71,31 @@ object RunscLauncher {
     fun stateDir(context: Context): File = File(context.filesDir, "runsc/state")
 
     /**
-     * The dockerd flags.
+     * The engine started inside the sandbox when docker is enabled.
      *
-     * Four are load-bearing and each is a refusal to use a feature the sandbox does
-     * not have:
+     * **podman, not dockerd.** dockerd starts fine here but cannot unpack image
+     * layers: its layer helper re-executes into a chroot and calls
+     * `unshare(CLONE_NEWNS)`, which the sandbox refuses, so every pull dies with
+     * "failed to register layer: Error creating mount namespace before pivot".
      *
-     *  - `--storage-driver=vfs` — overlay2 wants a real overlayfs under `/var/lib/docker`;
-     *    vfs copies whole layers instead. It is slower and hungrier, and it is the only
-     *    driver that works without the host filesystem cooperating.
-     *  - `--iptables=false`, `--ip6tables=false` — docker would otherwise rewrite the
-     *    host's netfilter rules. It cannot, and trying is what makes dockerd exit at
-     *    startup with an opaque error.
-     *  - `--bridge=none`, `--ip-forward=false` — no bridge to create, nothing to forward.
-     *    Containers use the host network namespace the sandbox joined.
+     * podman unpacks in process, and `podman system service` speaks the **Docker
+     * API** on a unix socket — so the `docker` CLI works unchanged, `docker run -v`
+     * included. Measured on an API 33 emulator: `docker info` reports
+     * `Server: 4.3.1 driver=vfs` and `docker run -v /etc:/hostetc busybox cat
+     * /hostetc/debian_version` prints `12.15`.
+     *
+     * `--storage-driver=vfs` because overlay2 wants a real overlayfs under the data
+     * root, which the sandbox does not provide; vfs copies whole layers, which is
+     * slower and the only driver that works.
      */
-    fun dockerArgs(): List<String> =
+    fun engineArgs(): List<String> =
         listOf(
-            "--host=unix://$DOCKER_SOCKET_IN_CONTAINER",
-            "--data-root=$DOCKER_DATA_IN_CONTAINER",
+            PODMAN_IN_CONTAINER,
             "--storage-driver=vfs",
-            "--iptables=false",
-            "--ip6tables=false",
-            "--ip-forward=false",
-            "--bridge=none",
+            "system",
+            "service",
+            "--time=0",
+            "unix://$DOCKER_SOCKET_IN_CONTAINER",
         )
 
     /** What the docker CLI inside the container needs to find the daemon. */
@@ -297,10 +299,10 @@ object RunscLauncher {
     /**
      * The process the sandbox runs: a login shell, optionally with docker started first.
      *
-     * docker is started by the same process rather than by a second one because the
-     * shell is the only thing the service starts; a daemon nobody supervises is worse
-     * than one started here. The trade is that dockerd is not restarted if it dies —
-     * stated here rather than hidden, and the log file is the place to look.
+     * The engine is started by the same process rather than by a second one because
+     * the shell is the only thing the service starts; a daemon nobody supervises is
+     * worse than one started here. The trade is that it is not restarted if it dies —
+     * stated here rather than hidden, and [DOCKER_LOG_IN_CONTAINER] is where to look.
      */
     fun shellProcess(
         tmuxSession: String?,
@@ -325,8 +327,7 @@ object RunscLauncher {
 
         val daemon =
             buildList {
-                add(DOCKERD_IN_CONTAINER)
-                addAll(dockerArgs())
+                addAll(engineArgs())
                 add(">$DOCKER_LOG_IN_CONTAINER")
                 add("2>&1")
                 add("&")

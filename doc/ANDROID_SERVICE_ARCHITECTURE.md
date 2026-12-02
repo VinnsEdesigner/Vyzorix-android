@@ -361,7 +361,7 @@ All paths verified against `apps/api/internal/api/server_routes.go`.
 | APK download | `GET /v1/apk/*name` | public |
 | Version / update | `GET /v1/version` · `GET /v1/check-update` · `POST /v1/download-progress` | public |
 | Command result (HTTP fallback) | `POST /v1/device/:imei/command/:dispatchId/result` | HMAC |
-| User terminal | `GET /v1/device/:imei/terminal` | session cookie + `shell.execute` |
+| User terminal | `GET /v1/device/:imei/terminal` | session cookie + `devices.shell.write` |
 
 **Command framing is already signed.** The server HMAC-SHA512-signs each `CommandFrame`
 (nonce + timestamp) with the device secret; the device verifies before executing. Reuse
@@ -402,7 +402,7 @@ server-side list would reject every new command until a server deploy shipped.
 
 **Interactive shells are not a command.** An earlier revision listed
 `PTY_SESSION_OPEN` here. The implemented design opens a session over the user
-WebSocket instead (`GET /v1/device/:imei/terminal`, gated on the `shell.execute`
+WebSocket instead (`GET /v1/device/:imei/terminal`, gated on the `devices.shell.write`
 scope), because a shell is stateful and bidirectional and does not fit the
 fire-and-forget command lifecycle. See §6.3 for the contract.
 
@@ -610,7 +610,7 @@ the server already does, not an aspiration.
 | Socket | Endpoint | Auth |
 |:-------|:---------|:-----|
 | Device | `GET /v1/device/:imei/stream` (already the device WS) | HMAC-signed handshake |
-| User (browser) | `GET /v1/device/:imei/terminal` | session cookie + `shell.execute` scope |
+| User (browser) | `GET /v1/device/:imei/terminal` | session cookie + `devices.shell.write` scope |
 
 The device does **not** open a second connection. PTY frames share the existing
 device stream with telemetry and command results; the opcode distinguishes them.
@@ -721,7 +721,7 @@ user cannot inflate it. **The browser must ack, or output will be dropped.**
 - Emit `DATA` with the session prefix for all PTY output.
 - Send `CLOSE` when the shell exits on its own.
 
-**Server-side status.** This paragraph previously listed the `shell.execute` scope,
+**Server-side status.** This paragraph previously listed the `devices.shell.write` scope,
 session expiry, PTY audit and recording as not yet implemented. All four have since
 landed — the scope is granted to `admin`/`super_admin` (deliberately absent from
 `viewer`/`operator`), `pty_expiry_worker.go` closes idle sessions on a ticker,
@@ -917,7 +917,7 @@ had drifted from reality, not a design change.
 | 4 | Cloud auth is HMAC with a per-device secret (§1.3) | **Device keypair (EC P-256, Keystore)** | The HMAC secret travelled over FCM, an unauthenticated channel. Retired by `REGISTRATION_CONTRACT.md` §5; server has implemented it. |
 | 5 | FCM wake + pending-command drain (§1.4, §5, §8) | **Deferred to a later version** | Needs a Firebase project and `google-services.json` a sideload-only app otherwise does not carry. Delivery is live-socket only until then. |
 | 6 | `debian-container/` described but no asset spec (§6.1) | **§6.1.1 added** — packages, size budget, structure, required files, modes, build reproducibility, hosting | The rootfs tarball and `libproot.so` are the actual gap; the spec is what makes them buildable. |
-| 7 | `shell.execute` scope, session expiry, PTY audit/recording "not yet implemented" (§6.3) | **All four landed** | The server-side status table in this section already said "Done"; §6.3's paragraph had not been updated. |
+| 7 | `devices.shell.write` scope, session expiry, PTY audit/recording "not yet implemented" (§6.3) | **All four landed** | The server-side status table in this section already said "Done"; §6.3's paragraph had not been updated. |
 
 ### Decisions taken in the v3 review (previously open questions)
 
@@ -944,7 +944,7 @@ snapshot of reality, so the Android work has a fixed target.
 | PTY relay | **Done** | `internal/ws/pty_relay.go`: input, output, control, teardown. |
 | Ephemeral device send | **Done** | `Hub.SendEphemeral` drops rather than persisting, so keystrokes never hit the database. |
 | User terminal endpoint | **Done** | `GET /v1/device/:imei/terminal`, session auth + org check. |
-| `shell.execute` scope | **Done** | Granted to `admin` and `super_admin` only; deliberately absent from `viewer` and `operator`. `usb.attach` is admin-only too; `apps.read` is viewer, `apps.write` is user. Covered by `defaults_test.go`. |
+| `devices.shell.write` scope | **Done** | Granted to `admin` and `super_admin` only; deliberately absent from `viewer` and `operator`. `devices.usb.write` is admin-only too; `hosted_apps.read` is viewer, and app management is shell authority. Covered by `defaults_test.go`. |
 | Session expiry scheduling | **Done** | `pty_expiry_worker.go` closes idle sessions on a ticker and prunes old casts, under the server lock. Registered on the lifecycle manager. |
 | PTY audit | **Done** | `ActionPTYSessionOpened`/`Closed`; the user handler records open, close and denial with the reason and recording flag. |
 | PTY recording | **Done** | asciinema v2 casts via `pty_recorder.go`, opt-in per session, size-capped, swept by age. Output only, so prompt input is never captured. |
