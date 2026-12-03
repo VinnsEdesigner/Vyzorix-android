@@ -184,6 +184,16 @@ usage() {
   printf '    %sEnabling downloads the pieces on demand (~90 MB), so nothing is bundled\n' "$d"
   printf '    in the app. When provisioning.state is "ready", open a new terminal and\n'
   printf '    run: docker ps   (DOCKER_HOST already points at the Docker API)%s\n\n' "$r"
+  printf '  %sShell (tier 2)%s\n' "$b" "$r"
+  printf '    vyzorix adb_shell_set enabled=true code=123456\n'
+  printf '        %spair once with the code from Wireless debugging, then switch on%s\n' "$d" "$r"
+  printf '    vyzorix adb_shell\n'
+  printf '        %sprovisioning state and the verified serial%s\n' "$d" "$r"
+  printf '    vyzorix adb_shell_set enabled=false\n'
+  printf '        %sswitch it off (the pairing key is kept)%s\n' "$d" "$r"
+  printf '\n'
+  printf '    %sThe shell is the device adb shell as uid 2000: pm, am, dumpsys and\n' "$d"
+  printf '    the full logcat, without root. Root stays tier 3.%s\n\n' "$r"
 }
 
 case "${1:-}" in

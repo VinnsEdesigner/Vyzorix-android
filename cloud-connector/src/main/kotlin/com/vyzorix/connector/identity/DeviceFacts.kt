@@ -45,15 +45,21 @@ data class DeviceFacts(
 /**
  * Collects [DeviceFacts] from the platform.
  *
- * The tier hint is the device's self-report (unrooted / rooted / advanced). The
+ * The tier hint is the device's self-report (1 unrooted / 2 shell / 3 rooted). The
  * server uses it only to *cap* what it grants, never to grant more than policy
  * allows, because it cannot be verified — the honest framing from
  */
 object DeviceFactsCollector {
-    /** Tier hint values, matching the server's `TierFromInt`. */
-    const val TIER_UNROOTED = 0
-    const val TIER_ROOTED = 1
-    const val TIER_ADVANCED = 2
+    /**
+     * Tier hint values, matching the server's `TierFromInt` exactly (1/2/3).
+     *
+     * These were 0-based once, which the server's 1-based parser read one step low:
+     * a rooted device enrolled as unrooted. The numbers are the contract, so they are
+     * the server's numbers now.
+     */
+    const val TIER_UNROOTED = 1
+    const val TIER_SHELL = 2
+    const val TIER_ROOTED = 3
 
     fun collect(
         context: Context,

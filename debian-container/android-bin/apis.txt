@@ -17,6 +17,8 @@
 # authentication, not a callable API, and the router refuses to register it.
 
 accessibility
+adb_shell
+adb_shell_set
 airplane_mode
 app_ops
 app_storage

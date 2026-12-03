@@ -39,6 +39,9 @@ PRUNE_FILES = [
 ]
 
 
+MULTIARCH = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
+
+
 def deb_arch(abi):
     return {"arm64": "arm64", "x86_64": "amd64"}[abi]
 
@@ -168,12 +171,12 @@ def main():
                 elif os.path.exists(fp):
                     os.remove(fp)
             for soname in elf_needed(root, arch):
-                if os.path.exists(os.path.join(root, "usr/lib", arch + "-linux-gnu", soname)):
+                if os.path.exists(os.path.join(root, "usr/lib", MULTIARCH[arch], soname)):
                     continue
-                candidates = [c for c in contents.get(soname, []) if arch + "-linux-gnu" in c[0] or c[0].startswith(("lib/", "usr/lib/"))]
+                candidates = [c for c in contents.get(soname, []) if MULTIARCH[arch] in c[0] or c[0].startswith(("lib/", "usr/lib/"))]
                 candidates = [c for c in candidates if "i386" not in c[0] and "lib32" not in c[0] and "x32" not in c[0]]
                 # Prefer the architecture's multiarch directory over /usr/lib.
-                candidates.sort(key=lambda c: (arch + "-linux-gnu" not in c[0], c[0]))
+                candidates.sort(key=lambda c: (MULTIARCH[arch] not in c[0], c[0]))
                 for path, owner in candidates:
                     if owner not in have and owner not in DENY:
                         queue.append(owner)

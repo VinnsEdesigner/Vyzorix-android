@@ -72,6 +72,13 @@ data class ContainerConfig(
      */
     val dockerSha256: String = "",
     /**
+     * SHA-256 the `adb-<abi>.tar.gz` asset must match when it is fetched.
+     *
+     * The wireless-debugging client, fetched when the shell tier is switched on.
+     * Empty disables the asset rather than fetching it unverified.
+     */
+    val adbSha256: String = "",
+    /**
      * Fetches a URL as a stream.
      *
      * Injected so the installer holds no HTTP client of its own — the same reason the

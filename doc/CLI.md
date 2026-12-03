@@ -85,6 +85,31 @@ docker run --rm --network=host busybox echo ok
 status also carries `provisioningSupported`, which is false on a debug build with no
 release URL or checksums compiled in — that build cannot fetch the assets.
 
+## Shell access: tier 2, one code
+
+The second tier is the device's own **adb shell**, reached over Wireless debugging.
+It is not root: `adb shell` runs as uid 2000 (`shell`), which reaches `pm`, `am`,
+`dumpsys`, the full logcat and the platform's shell tools, but not `/data` or the
+app's private tree. Root stays tier 3.
+
+```bash
+# One-time: enable Developer options → Wireless debugging, open
+# "Pair device with pairing code", and pass the code here.
+vyzorix adb_shell_set enabled=true code=123456
+
+# The device discovers the pairing and connect ports over mDNS, pairs, connects
+# and verifies with `adb shell echo`. Poll:
+vyzorix adb_shell
+# {"ready":true,"tier":2,"provisioning":{"state":"ready","step":"ready",
+#  "done":["adb","wireless","discover","pair","connect","verify"],...}}
+
+vyzorix adb_shell_set enabled=false      # off; the pairing key is kept
+```
+
+A re-enable needs no code: the pairing key lives in the container's `~/.android`.
+When the shell is ready, `SHELL_EXEC` commands run through it (as uid 2000) instead
+of the app's own `/system/bin/sh`.
+
 ## The identity, and why the list is short
 
 A terminal is opened by a user over the cloud, and the server decides what

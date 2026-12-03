@@ -322,8 +322,15 @@ android {
                 "dockerSha256",
                 "VYZORIX_DOCKER_SHA256",
             )
+        val adbAssetSha =
+            runtimeAssetSha256(
+                "adb-${bundledRootfsAbi()}.tar.gz",
+                "adbSha256",
+                "VYZORIX_ADB_SHA256",
+            )
         buildConfigField("String", "RUNSC_SHA256", "\"$runscAssetSha\"")
         buildConfigField("String", "DOCKER_SHA256", "\"$dockerAssetSha\"")
+        buildConfigField("String", "ADB_SHA256", "\"$adbAssetSha\"")
         // Allow the terminal to run a plain device shell when the container is
         // not installed. Off unless asked for, because that shell runs as the app's
         // uid and can read the app's private files, which the container exists to

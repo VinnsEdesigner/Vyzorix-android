@@ -12,6 +12,7 @@ import com.vyzorix.connector.command.AppControlClient
 import com.vyzorix.connector.command.CommandDispatcher
 import com.vyzorix.connector.command.CommandExecutor
 import com.vyzorix.connector.command.DockerCommands
+import com.vyzorix.connector.command.ShellCommands
 import com.vyzorix.connector.command.ShellExecExecutor
 import com.vyzorix.connector.config.ConfigStore
 import com.vyzorix.connector.config.ConfigVerifier
@@ -32,6 +33,8 @@ import com.vyzorix.connector.telemetry.DeviceTelemetrySource
 import com.vyzorix.connector.update.ApkInstaller
 import com.vyzorix.connector.update.UpdateChecker
 import com.vyzorix.connector.update.UpdateClient
+import com.vyzorix.container.PtyContainerExec
+import com.vyzorix.container.runtime.AdbShellProvisioner
 import com.vyzorix.service.DeviceNotification
 import com.vyzorix.service.UpdateMarker
 import java.io.File
@@ -243,7 +246,14 @@ object CloudConnectionFactory {
      */
     private fun commandExecutors(context: Context): Map<String, CommandExecutor> =
         mapOf(
-            "SHELL_EXEC" to ShellExecExecutor(PtyBroker()),
+            "SHELL_EXEC" to
+                ShellExecExecutor(
+                    broker = PtyBroker(),
+                    // Tier 2: once a verified adb shell exists, commands run as the
+                    // device's shell user instead of the app's uid.
+                    adbArgv = { command -> AdbShellProvisioner.shellArgv(context, command) },
+                    containerExec = PtyContainerExec(context),
+                ),
             // The Vyzorix CLI app lifecycle, reached over the supervisor's socket in
             // the container's `/home/apps` bind, which is `files/apps` on this side.
             "APP_START" to AppCommands.Start(appControl(context)),
@@ -254,6 +264,10 @@ object CloudConnectionFactory {
             "DOCKER_ENABLE" to DockerCommands.Enable(context),
             "DOCKER_DISABLE" to DockerCommands.Disable(context),
             "DOCKER_STATUS" to DockerCommands.Status(context),
+            // The wireless-debugging shell tier: pair once with a code, then ready.
+            "SHELL_ENABLE" to ShellCommands.Enable(context),
+            "SHELL_DISABLE" to ShellCommands.Disable(context),
+            "SHELL_STATUS" to ShellCommands.Status(context),
         )
 
     /** Must match `ProotLauncher.APPS_DIR` — the app-storage directory. */

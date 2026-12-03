@@ -31,6 +31,13 @@ class ShellExecExecutor(
     private val shell: String = DEFAULT_SHELL,
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     private val maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES,
+    /**
+     * When the shell tier is ready, the argv to run the command over the device's
+     * own `adb shell` (uid 2000) instead of the app's `/system/bin/sh`. Null keeps
+     * the app-level shell.
+     */
+    private val adbArgv: ((String) -> List<String>?)? = null,
+    private val containerExec: com.vyzorix.container.ContainerExec? = null,
 ) : CommandExecutor {
     override fun execute(args: String): CommandOutcome {
         val command =
@@ -42,6 +49,25 @@ class ShellExecExecutor(
 
         if (command.isBlank()) {
             return CommandOutcome.failed("SHELL_EXEC requires a command")
+        }
+
+        // Tier 2: a verified adb shell runs the command as uid 2000, which is the
+        // point of switching it on. The container exec is what hosts the client.
+        val overShell = adbArgv?.invoke(command)
+        if (overShell != null && containerExec != null) {
+            val result = containerExec.run(overShell, timeoutMs)
+
+            return when {
+                result.timedOut ->
+                    CommandOutcome.failed(
+                        "command timed out after ${timeoutMs}ms\n${result.output}",
+                    )
+                result.exit == 0 -> CommandOutcome.ok(result.output)
+                else ->
+                    CommandOutcome.failed(
+                        "command exited with ${result.exit}\n${result.output}",
+                    )
+            }
         }
 
         val sessionId = "cmd-${UUID.randomUUID()}"

@@ -1,6 +1,8 @@
 package com.vyzorix.bridge
 
 import com.vyzorix.bridge.apis.AccessibilityApi
+import com.vyzorix.bridge.apis.AdbShellApi
+import com.vyzorix.bridge.apis.AdbShellSetApi
 import com.vyzorix.bridge.apis.AirplaneModeApi
 import com.vyzorix.bridge.apis.AppOpsApi
 import com.vyzorix.bridge.apis.AppStorageApi
@@ -136,6 +138,8 @@ object ApiCatalogue {
             CameraListApi.NAME to CameraListApi,
             ClipboardStateApi.NAME to ClipboardStateApi,
             CpuInfoApi.NAME to CpuInfoApi,
+            AdbShellApi.NAME to AdbShellApi,
+            AdbShellSetApi.NAME to AdbShellSetApi,
             ContainerRuntimeApi.NAME to ContainerRuntimeApi,
             ContainerRuntimeSetApi.NAME to ContainerRuntimeSetApi,
             ContainerStatusApi.NAME to ContainerStatusApi,

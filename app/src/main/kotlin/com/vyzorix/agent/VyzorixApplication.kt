@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import com.vyzorix.connector.CloudConnectionFactory
 import com.vyzorix.container.ContainerConfig
+import com.vyzorix.container.runtime.AdbShellProvisioner
 import com.vyzorix.service.CloudLinkProvider
 import com.vyzorix.service.TerminalShellPolicy
 
@@ -58,6 +59,8 @@ class VyzorixApplication : Application() {
                 // free of ~90 MB most devices never use.
                 runscSha256 = BuildConfig.RUNSC_SHA256,
                 dockerSha256 = BuildConfig.DOCKER_SHA256,
+                // The wireless-debugging client: fetched when the shell tier is on.
+                adbSha256 = BuildConfig.ADB_SHA256,
                 // A plain URL stream. The rootfs is fetched once, from a release, and
                 // the checksum is what makes it trustworthy — an HTTP client would add
                 // a dependency without adding a guarantee here.
@@ -88,6 +91,9 @@ class VyzorixApplication : Application() {
                     // The install step needs an Activity and a manifest provider, so it
                     // lives in this module and is handed across the seam.
                     apkInstaller = AndroidApkInstaller(this),
+                    // Tier 2 when the wireless-debugging shell is ready; root is
+                    // detected by the platform and stays tier 3.
+                    tierHint = AdbShellProvisioner.tierHint(this),
                 )
             } catch (t: Throwable) {
                 // A *malformed* anchor lands here, not the empty-anchor case (that

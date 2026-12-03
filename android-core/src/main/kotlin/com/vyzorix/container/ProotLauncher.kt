@@ -451,21 +451,6 @@ object ProotLauncher {
         return binds
     }
 
-    /**
-     * The argument vector for a login shell inside Debian.
-     *
-     * `-0` fakes userspace root, which is what makes apt and dpkg behave. The
-     * binds come from [binds], which is the closed world: the container gets the
-     * kernel interfaces, DNS, the overlay prefix and the socket, and nothing in the
-     * sandbox zone.
-     *
-     * The bridge token is placed in the **inner** environment — the one
-     * `/usr/bin/env -i` builds — not the outer one proot is started with. `env -i`
-     * clears the environment, so a token passed only in the outer environment
-     * would be wiped before the shell ever saw it. This is the whole point of the
-     * env-var transport: the secret is in the child's environment, never in argv,
-     * where `ps` would show it.
-     */
     fun loginShellArgs(
         context: Context,
         token: String,
