@@ -251,6 +251,12 @@ What was required was in gVisor, not in the app: the capability-gated setup step
 skipped, the Sentry's own seccomp filter is not installed, and the gofer serves the
 bundle rootfs by path. The details are in `ANDROID.md` in the fork.
 
+Docker itself works in that sandbox: `podman system service` inside it, the `docker`
+CLI pointed at the socket, `docker pull busybox`, `docker run busybox echo`, and
+`docker run -v /hostetc:/hostetc busybox cat /hostetc/marker` all succeed, exit 0.
+The one requirement is `--network=host` on the inner container: podman's default CNI
+network wants iptables, which the sandbox does not provide.
+
 What this is **not** is a boundary. Without user namespaces the sandbox shares the
 app's namespaces and root, so an escape lands at the app's uid. It is gVisor's syscall
 emulation with the app's own privileges: containers work, isolation does not. The
