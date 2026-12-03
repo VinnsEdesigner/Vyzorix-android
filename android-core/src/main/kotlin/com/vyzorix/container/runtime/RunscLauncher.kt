@@ -60,9 +60,8 @@ object RunscLauncher {
      */
     const val SHELL_CONTAINER_ID = "vyzorix-shell"
 
-    /** The runsc binary, installed by the container tier inside the rootfs. */
-    fun binary(context: Context): File =
-        File(ProotLauncher.rootfs(context), BINARY_IN_CONTAINER.trimStart('/'))
+    /** The runsc binary, from the container tier. */
+    fun binary(context: Context): File = ContainerTier.runsc(context)
 
     /** The directory holding the OCI bundle. Native runsc needs an ordinary path. */
     fun bundleDir(context: Context): File = File(context.filesDir, "runsc/bundle")
@@ -232,7 +231,7 @@ object RunscLauncher {
     ): File {
         val dir = bundleDir(context).apply { mkdirs() }
         File(dir, "config.json").writeText(
-            ociSpec(ProotLauncher.rootfs(context).absolutePath, args, env, workingDir)
+            ociSpec(ContainerTier.root(context).absolutePath, args, env, workingDir)
                 .toString(2),
         )
 

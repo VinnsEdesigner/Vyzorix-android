@@ -2,7 +2,6 @@ package com.vyzorix.container.runtime
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.vyzorix.container.ProotLauncher
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -102,7 +101,7 @@ class RunscLauncherTest {
 
     @Test
     fun `the sandbox is rooted at the debian tree and names no pid or network namespace`() {
-        val rootfs = ProotLauncher.rootfs(context).absolutePath
+        val rootfs = ContainerTier.root(context).absolutePath
         RunscLauncher.loginShellRequest(context, token = "t")
         val spec = bundleSpec()
 

@@ -1,7 +1,6 @@
 package com.vyzorix.container.runtime
 
 import android.content.Context
-import com.vyzorix.container.ProotLauncher
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -86,8 +85,7 @@ object RuntimeProbe {
     fun unprivileged(): Boolean = uidProvider() != 0
 
     /** Where the binary would be, whether or not it is there. */
-    fun binary(context: Context): File =
-        File(ProotLauncher.rootfs(context), BINARY_IN_CONTAINER.trimStart('/'))
+    fun binary(context: Context): File = ContainerTier.runsc(context)
 
     fun check(
         context: Context,

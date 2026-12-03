@@ -49,6 +49,15 @@ data class ContainerConfig(
      */
     val vyzorixCliSha256: String = "",
     /**
+     * SHA-256 the **container tier** archive must match when it is fetched.
+     *
+     * The tier is the opt-in rootfs that carries `docker.io`, `podman` and gVisor's
+     * `runsc`. It always downloads — it is ~330 MB, far too large to bundle — so like
+     * the extended rootfs, an empty value means the tier is unavailable rather than
+     * unverified.
+     */
+    val containerTierSha256: String = "",
+    /**
      * SHA-256 the `runsc-<abi>.tar.gz` asset must match when it is fetched.
      *
      * Empty disables on-demand gVisor installation: an unverified archive is
