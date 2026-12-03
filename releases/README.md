@@ -43,6 +43,7 @@ beside the rootfs tarballs and fetched only when the runtime is switched on — 
 |:--|:--|:--|
 | `runsc-<abi>.tar.gz` | ~15 MB | The fork's `runsc`, `gvisor_sentry` and the three sidecars, at `/usr/lib/vyzorix/runsc`. |
 | `docker-<abi>.tar.gz` | ~40 MB | The `docker` CLI, `podman` (serves the Docker API), `runc`, `conmon`, `containers-common` and the shared libraries the core rootfs does not ship. Extracts at `/`. |
+| `adb-<abi>.tar.gz` | ~4.5 MB | The wireless-debugging client, at `/usr/local/lib/vyzorix/adb/bin` (with the `adbwireless` wrapper). |
 
 Build them:
 
@@ -52,6 +53,12 @@ scripts/package-runsc-asset.sh --arch arm64 --bin-dir /path/to/gvisor-build
 
 # The docker CLI + engine, resolved from the Debian bookworm index for the ABI:
 scripts/build-docker-asset.py --abi arm64 --out debian-container/rootfs/dist
+
+# The wireless-debugging client. MUST be platform-tools >= 30: Debian bookworm's
+# adb 29.0.6 predates Android 13's TLS pairing and the transport drops with
+# "already offline". Google publishes platform-tools for x86_64 Linux only, so an
+# arm64 asset needs an arm64 build from AOSP; do not publish a Debian arm64 adb.
+scripts/package-adb-asset.sh --adb /path/to/platform-tools/adb --arch x86_64
 ```
 
 Both are reproducible (fixed order, owner, mtime, `gzip -n`), so their checksums are
