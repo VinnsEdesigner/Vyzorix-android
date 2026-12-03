@@ -60,6 +60,31 @@ terminal, not a wall.
 Every command prints JSON and exits non-zero on failure, so it works from a shell
 and from a script.
 
+## Docker, without setting anything up by hand
+
+The app does not bundle gVisor or the docker engine. Turning docker on downloads
+them on demand and installs them into the container — the same work a user would
+otherwise do with three `tar` commands, done by the device:
+
+```bash
+vyzorix container_runtime_set runtime=runsc docker=true   # start provisioning
+vyzorix container_runtime                                 # poll: provisioning.state
+# {"state":"ready","step":"ready","done":["rootfs","runsc","docker","settings"]}
+```
+
+When `provisioning.state` is `ready`, open a new terminal (an already-open shell
+keeps the runtime it started with) and `docker` is there, pointed at podman's
+Docker API:
+
+```bash
+docker ps
+docker run --rm --network=host busybox echo ok
+```
+
+`vyzorix container_runtime_set docker=false` switches it off. The provisioning
+status also carries `provisioningSupported`, which is false on a debug build with no
+release URL or checksums compiled in — that build cannot fetch the assets.
+
 ## The identity, and why the list is short
 
 A terminal is opened by a user over the cloud, and the server decides what

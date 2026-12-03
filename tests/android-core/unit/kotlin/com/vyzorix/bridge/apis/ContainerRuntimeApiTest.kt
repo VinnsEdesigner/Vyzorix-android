@@ -6,8 +6,11 @@ import com.vyzorix.bridge.ApiCall
 import com.vyzorix.bridge.ApiOutcome
 import com.vyzorix.bridge.BridgeErrorKind
 import com.vyzorix.bridge.SessionTokenRegistry
+import com.vyzorix.container.ContainerConfig
 import com.vyzorix.container.runtime.RuntimeProbe
+import com.vyzorix.container.runtime.RuntimeProvisioner
 import com.vyzorix.container.runtime.RuntimeSettingsStore
+import com.vyzorix.service.RootfsBootstrap
 import java.io.File
 import org.json.JSONObject
 import org.junit.After
@@ -128,19 +131,68 @@ class ContainerRuntimeApiTest {
     }
 
     @Test
-    fun `docker can be enabled together with runsc in one call`() {
+    fun `docker without the engine is a refusal only when the build cannot fetch it`() {
         installRunsc()
 
-        val state =
-            json(
-                call(
-                    ContainerRuntimeSetApi.NAME,
-                    mapOf("runtime" to "runsc", "docker" to "true"),
-                ),
+        // No release URL or checksums are installed in this test, so the build has no
+        // way to obtain the engine: refusing is the honest answer, not a setting that
+        // would leave the shell without docker.
+        val outcome =
+            call(
+                ContainerRuntimeSetApi.NAME,
+                mapOf("runtime" to "runsc", "docker" to "true"),
             )
 
-        assertTrue(state.getBoolean("docker"))
-        assertTrue(state.getBoolean("dockerActive"))
+        assertFalse(outcome.isOk)
+        assertEquals(BridgeErrorKind.INVALID_ARGS, outcome.error?.kind)
+        assertTrue(
+            outcome.error!!.detail,
+            outcome.error!!.detail.contains("cannot fetch the runtime assets"),
+        )
+        assertFalse("a refusal must not write", settingsFile().exists())
+    }
+
+    @Test
+    fun `a provisionable build starts the install instead of writing the setting`() {
+        installRunsc()
+        // The device is told where the assets live and what to verify them against —
+        // the shape the release build compiles in.
+        ContainerConfig.install(
+            ContainerConfig(
+                bundledAbi = "arm64",
+                sha256 = "",
+                extendedSha256 = "",
+                baseUrl = "https://example.invalid/releases/latest/download",
+                runscSha256 = "a".repeat(64),
+                dockerSha256 = "b".repeat(64),
+                open = { java.io.ByteArrayInputStream(ByteArray(0)) },
+            ),
+        )
+        // The rootfs step is not this test's subject, and a real install is slow:
+        // make it succeed so the background job has a defined path.
+        RuntimeProvisioner.ensureRootfs = { true }
+
+        try {
+            val state =
+                json(
+                    call(
+                        ContainerRuntimeSetApi.NAME,
+                        mapOf("runtime" to "runsc", "docker" to "true"),
+                    ),
+                )
+
+            assertTrue(state.getBoolean("provisioningStarted"))
+            assertTrue("the next shell starts the engine", state.getBoolean("restartRequired"))
+            assertFalse(
+                "the setting is written only when provisioning succeeds",
+                settingsFile().exists(),
+            )
+        } finally {
+            ContainerConfig.install(null)
+            RuntimeProvisioner.ensureRootfs = {
+                RootfsBootstrap.ensureInstalled(it)
+            }
+        }
     }
 
     @Test

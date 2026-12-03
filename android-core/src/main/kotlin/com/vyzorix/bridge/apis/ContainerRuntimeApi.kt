@@ -7,6 +7,7 @@ import com.vyzorix.bridge.ApiTags
 import com.vyzorix.bridge.VyzorixApi
 import com.vyzorix.container.ContainerLauncher
 import com.vyzorix.container.runtime.RunscLauncher
+import com.vyzorix.container.runtime.RuntimeProvisioner
 import com.vyzorix.container.runtime.RuntimeSettingsStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,6 +69,12 @@ object ContainerRuntimeApi : ApiHandler {
             .put("reason", state.availability.reason)
             // Whether the sandbox is a boundary (root) or just emulation (app uid).
             .put("unprivileged", state.availability.unprivileged)
+            // The on-demand install of runsc + the docker engine. `state` is one of
+            // idle/running/ready/disabled/failed; `step` names where it is.
+            .put("provisioning", RuntimeProvisioner.status(context).toJson())
+            // True when this build can fetch the assets at all (release URL and
+            // checksums compiled in). False is the honest answer for a debug build.
+            .put("provisioningSupported", RuntimeProvisioner.canProvision())
             .put("runscVersion", state.availability.version)
             .put("runscPath", state.availability.runscPath)
             // Where the pieces are, so a support call does not need a filesystem listing.

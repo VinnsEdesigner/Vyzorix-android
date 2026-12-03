@@ -49,6 +49,20 @@ data class ContainerConfig(
      */
     val vyzorixCliSha256: String = "",
     /**
+     * SHA-256 the `runsc-<abi>.tar.gz` asset must match when it is fetched.
+     *
+     * Empty disables on-demand gVisor installation: an unverified archive is
+     * arbitrary code in the container's root.
+     */
+    val runscSha256: String = "",
+    /**
+     * SHA-256 the `docker-<abi>.tar.gz` asset must match when it is fetched.
+     *
+     * The engine and CLI are fetched only when docker is switched on, so this is
+     * empty on a build that does not publish them.
+     */
+    val dockerSha256: String = "",
+    /**
      * Fetches a URL as a stream.
      *
      * Injected so the installer holds no HTTP client of its own — the same reason the

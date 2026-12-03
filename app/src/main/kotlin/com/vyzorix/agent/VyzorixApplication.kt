@@ -7,6 +7,10 @@ import com.vyzorix.container.ContainerConfig
 import com.vyzorix.service.CloudLinkProvider
 import com.vyzorix.service.TerminalShellPolicy
 
+/** Timeouts for the on-demand asset downloads, in milliseconds. */
+private const val CONNECT_TIMEOUT_MS = 30_000
+private const val READ_TIMEOUT_MS = 120_000
+
 /**
  * Installs the cloud connection before anything else runs.
  *
@@ -49,10 +53,24 @@ class VyzorixApplication : Application() {
                 // the Vyzorix CLI is bundled when the build has the archive; when it does not,
                 // the installer fetches it from the same release and verifies this.
                 vyzorixCliSha256 = BuildConfig.VYZORIX_CLI_SHA256,
+                // The on-demand runtime assets: gVisor and the docker engine. Both
+                // are fetched only when the runtime is switched on, so the APK stays
+                // free of ~90 MB most devices never use.
+                runscSha256 = BuildConfig.RUNSC_SHA256,
+                dockerSha256 = BuildConfig.DOCKER_SHA256,
                 // A plain URL stream. The rootfs is fetched once, from a release, and
                 // the checksum is what makes it trustworthy — an HTTP client would add
                 // a dependency without adding a guarantee here.
-                open = { url -> java.net.URL(url).openStream() },
+                // Timeouts matter here: these are tens of megabytes over whatever
+                // network the device has, and a stalled stream must fail so the
+                // provisioning status can report it rather than hang forever.
+                open = { url ->
+                    val connection =
+                        (java.net.URL(url).openConnection() as java.net.HttpURLConnection)
+                    connection.connectTimeout = CONNECT_TIMEOUT_MS
+                    connection.readTimeout = READ_TIMEOUT_MS
+                    connection.inputStream
+                },
             ),
         )
 

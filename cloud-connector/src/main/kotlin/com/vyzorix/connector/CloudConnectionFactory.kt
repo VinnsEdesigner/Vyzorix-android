@@ -10,6 +10,8 @@ import com.vyzorix.connector.cloud.NetworkMonitor
 import com.vyzorix.connector.command.AppCommands
 import com.vyzorix.connector.command.AppControlClient
 import com.vyzorix.connector.command.CommandDispatcher
+import com.vyzorix.connector.command.CommandExecutor
+import com.vyzorix.connector.command.DockerCommands
 import com.vyzorix.connector.command.ShellExecExecutor
 import com.vyzorix.connector.config.ConfigStore
 import com.vyzorix.connector.config.ConfigVerifier
@@ -112,18 +114,7 @@ object CloudConnectionFactory {
                     CommandDispatcher(
                         deviceId = deviceId,
                         pinnedServerKeys = serverKeys,
-                        executors =
-                            mapOf(
-                                "SHELL_EXEC" to ShellExecExecutor(PtyBroker()),
-                                // The the Vyzorix CLI app lifecycle. The supervisor lives in the
-                                // container and is reached over its control socket; the
-                                // path is the host side of the `/home/apps` bind the
-                                // proot launcher installs, so it is `files/apps/...` here
-                                // and `/home/apps/...` inside.
-                                "APP_START" to AppCommands.Start(appControl(context)),
-                                "APP_STOP" to AppCommands.Stop(appControl(context)),
-                                "APP_RESTART" to AppCommands.Restart(appControl(context)),
-                            ),
+                        executors = commandExecutors(context),
                     )
                 },
                 notification = DeviceNotification(context),
@@ -242,6 +233,28 @@ object CloudConnectionFactory {
      */
     private fun appControl(context: Context): AppControlClient =
         AppControlClient(File(context.filesDir, "$APPS_DIR/$SUPERVISOR_SOCKET"))
+
+    /**
+     * The command types this device executes.
+     *
+     * Kept beside [create] rather than inline so the factory stays readable: every
+     * entry here is a command the server may dispatch, and a missing one is a
+     * command the device reports failed rather than silently dropping.
+     */
+    private fun commandExecutors(context: Context): Map<String, CommandExecutor> =
+        mapOf(
+            "SHELL_EXEC" to ShellExecExecutor(PtyBroker()),
+            // The Vyzorix CLI app lifecycle, reached over the supervisor's socket in
+            // the container's `/home/apps` bind, which is `files/apps` on this side.
+            "APP_START" to AppCommands.Start(appControl(context)),
+            "APP_STOP" to AppCommands.Stop(appControl(context)),
+            "APP_RESTART" to AppCommands.Restart(appControl(context)),
+            // Docker is provisioned from the server: the on-demand assets download,
+            // install and configure the runtime, with no shell command on the device.
+            "DOCKER_ENABLE" to DockerCommands.Enable(context),
+            "DOCKER_DISABLE" to DockerCommands.Disable(context),
+            "DOCKER_STATUS" to DockerCommands.Status(context),
+        )
 
     /** Must match `ProotLauncher.APPS_DIR` — the app-storage directory. */
     private const val APPS_DIR = "apps"

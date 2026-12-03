@@ -1,24 +1,35 @@
 # Container asset manifest
 
-SHA-256 of every tarball in the current release. The authoritative copy is the
-`SHA256SUMS` release asset; this is a readable record in git.
+SHA-256 of every published asset. The authoritative copy is the `SHA256SUMS` release
+asset; this is a readable record in git.
+
+Release: `runtime-assets-20261203` (`latest`), which carries the rootfs tarballs and
+the on-demand runtime assets in one place — the app fetches everything from
+`releases/latest/download/`, so they must live in the same release.
+
+## Runtime assets (fetched when the runtime is switched on)
 
 ```
-2508bfded815ecb2564cdb7c31c02ddb80df8bdd9801b53117b12892b78cd7d1  debian-core-arm64.tar.gz
-57717a45224f8af7b442855acf6523ff140a872605dfedabad0718871cbfe726  debian-core-armeabi-v7a.tar.gz
-7543a34133567c8f16f13793f4b1acc1fafcf850cf3cb3bd392aa4c2f87c9a5a  debian-core-x86_64.tar.gz
-1ba4cd580cefcc60e3b7c03756ec6ea15566c851ba7ae4098179186be18c0593  debian-extended-arm64.tar.gz
-f02a0bed0b8960a16abed532a80d7e00d5ae9cced8c4944e6eb896b26c9f803d  debian-extended-armeabi-v7a.tar.gz
-5610c97c2940efc7bd2bdcf38f833fb249adbd6c037138db23f95efc80f382d2  debian-extended-x86_64.tar.gz
+06a9b6529f1e8cfd33d83493544d54cda74160bf3e1c829b1ba54e215f974b1c  runsc-arm64.tar.gz
+58913e0cd9431e9123f0d5b5d31636212ca1005d9bb8fb4bbe4ec706c156b85f  docker-arm64.tar.gz
+c716e961ff50217bae7d6203240dd6b8b7ac09efb5de838d507106212c0b28f4  runsc-x86_64.tar.gz
+a14564d3cbb76327b6a769a20e28d99e3845d49a0a9d6cdfede786fb347a1b84  docker-x86_64.tar.gz
 ```
 
 Sizes:
 
 ```
-debian-container/rootfs/dist/debian-core-arm64.tar.gz         47403545
-debian-container/rootfs/dist/debian-core-armeabi-v7a.tar.gz   42361903
-debian-container/rootfs/dist/debian-core-x86_64.tar.gz        47993617
-debian-container/rootfs/dist/debian-extended-arm64.tar.gz     112656394
-debian-container/rootfs/dist/debian-extended-armeabi-v7a.tar.gz 102267662
-debian-container/rootfs/dist/debian-extended-x86_64.tar.gz    113820933
+runsc-arm64.tar.gz    14549809
+docker-arm64.tar.gz   43759484
+runsc-x86_64.tar.gz   16227227
+docker-x86_64.tar.gz  47796232
+```
+
+## Rootfs tiers (carried in the same release)
+
+```
+fb49d61c24f9ef06c9fcd012833b17c272eb8aa699700b2d1ff704ddd3dee2b2  debian-core-arm64.tar.gz
+c8176e3f13ec0a893335a0cff73be50068392f1ebe16ce951c2aff89b31848fd  debian-core-x86_64.tar.gz
+f53a3084f021ca6e63e74fe0ab0eea484f1c253f19babcabbb3cf760070b84c3  debian-extended-arm64.tar.gz
+85f5b8b85b0a329f24523f6a33528cf6b53c097de9486143235d9d5de116f89f  debian-extended-x86_64.tar.gz
 ```

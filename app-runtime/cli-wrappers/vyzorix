@@ -173,6 +173,17 @@ usage() {
   printf '\n'
   list_commands
   printf '  %severy command prints JSON, and exits non-zero on failure.%s\n\n' "$d" "$r"
+  printf '  %sDocker%s\n' "$b" "$r"
+  printf '    vyzorix container_runtime_set runtime=runsc docker=true\n'
+  printf '        %sinstall gVisor + the engine, and switch docker on%s\n' "$d" "$r"
+  printf '    vyzorix container_runtime\n'
+  printf '        %sprovisioning state and step (poll until it says ready)%s\n' "$d" "$r"
+  printf '    vyzorix container_runtime_set docker=false\n'
+  printf '        %sswitch it off%s\n' "$d" "$r"
+  printf '\n'
+  printf '    %sEnabling downloads the pieces on demand (~90 MB), so nothing is bundled\n' "$d"
+  printf '    in the app. When provisioning.state is "ready", open a new terminal and\n'
+  printf '    run: docker ps   (DOCKER_HOST already points at the Docker API)%s\n\n' "$r"
 }
 
 case "${1:-}" in

@@ -33,6 +33,32 @@ That produces, per ABI:
 | `BUILD-<abi>.md` | The build record: package sets and resolved versions. |
 | `SHA256SUMS` | Every tarball. The device verifies against this before extracting. |
 
+## The runtime assets (also on demand, never bundled)
+
+The gVisor runtime and the docker engine are **not in the APK**. They are published
+beside the rootfs tarballs and fetched only when the runtime is switched on — the
+"no bloat" rule applies to the running pieces too, not just the userspace:
+
+| File | Size | Contents |
+|:--|:--|:--|
+| `runsc-<abi>.tar.gz` | ~15 MB | The fork's `runsc`, `gvisor_sentry` and the three sidecars, at `/usr/lib/vyzorix/runsc`. |
+| `docker-<abi>.tar.gz` | ~40 MB | The `docker` CLI, `podman` (serves the Docker API), `runc`, `conmon`, `containers-common` and the shared libraries the core rootfs does not ship. Extracts at `/`. |
+
+Build them:
+
+```bash
+# gVisor, from the fork's build outputs (runsc + gvisor-bin/*):
+scripts/package-runsc-asset.sh --arch arm64 --bin-dir /path/to/gvisor-build
+
+# The docker CLI + engine, resolved from the Debian bookworm index for the ABI:
+scripts/build-docker-asset.py --abi arm64 --out debian-container/rootfs/dist
+```
+
+Both are reproducible (fixed order, owner, mtime, `gzip -n`), so their checksums are
+stable and can be baked into the build's `SHA256SUMS`. The app installs them into the
+existing rootfs, in this order: core rootfs → `runsc` → `docker`. A failure at any
+step is reported by the provisioning status (`container_runtime`), never silently.
+
 ## Publishing a release
 
 ```bash

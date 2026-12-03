@@ -104,6 +104,54 @@ Both are bridge APIs, reachable from the container as `wruntime` / `wruntime set
 (`true`/`false`); at least one is required. Returns the read shape plus `changed` and
 `restartRequired`.
 
+## On-demand assets, and the one-call toggle
+
+Nothing about docker ships in the APK. Three artifacts are fetched from the public
+release when the runtime is switched on, and installed in order:
+
+| Step | Asset | Installs to |
+|:--|:--|:--|
+| 1 | the container rootfs (core tier) | `files/rootfs` |
+| 2 | `runsc-<abi>.tar.gz` (~15 MB) | `<rootfs>/usr/lib/vyzorix/runsc` |
+| 3 | `docker-<abi>.tar.gz` (~40 MB) | `<rootfs>/usr/bin`, `/etc/containers`, `/usr/share/containers` |
+| 4 | the setting | `files/runtime/container-runtime.json` |
+
+The setting is written **last**, so a failed download never leaves a device
+configured for a runtime it cannot start. Each fetch is verified against a SHA-256
+baked into the build, and an empty checksum disables the asset rather than fetching
+it unverified.
+
+### From inside the device
+
+```bash
+vyzorix container_runtime_set runtime=runsc docker=true
+vyzorix container_runtime            # provisioning.state: running → ready
+```
+
+`container_runtime` reports `provisioning: {state, step, done, error}` and
+`provisioningSupported`. A shell that is already open keeps the runtime it started
+with; the next one starts the engine.
+
+### From the server
+
+The same provisioning is reachable as a fleet operation, because an operator has no
+shell on the device:
+
+```
+PUT  /v1/device/:imei/docker   {"enabled": true}    → 202, dispatchId
+GET  /v1/device/:imei/docker                        → state: pending|provisioning|ready|failed|disabled
+```
+
+The server dispatches `DOCKER_ENABLE` / `DOCKER_DISABLE` through the signed command
+plane; the device runs the four steps and reports the result, which the read half
+returns verbatim (including the failed step). The deploy CLI wraps both:
+
+```bash
+vyzorix docker --device DEV on      # waits until the server reports ready
+vyzorix docker --device DEV status
+vyzorix docker --device DEV off
+```
+
 ## Failure policy
 
 Two different rules, on purpose.

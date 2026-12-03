@@ -203,6 +203,23 @@ fun vyzorixCliSha256(): String {
 }
 
 /**
+ * The SHA-256 of an on-demand runtime asset.
+ *
+ * `runsc-<abi>.tar.gz` and `docker-<abi>.tar.gz` are published beside the rootfs
+ * tarballs, so the build's `SHA256SUMS` is the first source; a release build in a
+ * clean checkout supplies the value through [property]/[env]. An empty value
+ * disables the asset rather than fetching it unverified.
+ */
+fun runtimeAssetSha256(
+    fileName: String,
+    property: String,
+    env: String,
+): String =
+    (findProperty(property) as String?)
+        ?: System.getenv(env)
+        ?: sha256FromSums(fileName)
+
+/**
  * Where a non-arm64 device fetches its rootfs.
  *
  * The GitHub release that carries the tarballs. Kept as a build config so the URL is
@@ -291,6 +308,22 @@ android {
         // verified against this checksum. Empty means the download path is unavailable,
         // never unverified.
         buildConfigField("String", "VYZORIX_CLI_SHA256", "\"${vyzorixCliSha256()}\"")
+        // On-demand runtime assets: gVisor and the docker engine. Fetched when the
+        // runtime is switched on, never bundled, so the APK stays small.
+        val runscAssetSha =
+            runtimeAssetSha256(
+                "runsc-${bundledRootfsAbi()}.tar.gz",
+                "runscSha256",
+                "VYZORIX_RUNSC_SHA256",
+            )
+        val dockerAssetSha =
+            runtimeAssetSha256(
+                "docker-${bundledRootfsAbi()}.tar.gz",
+                "dockerSha256",
+                "VYZORIX_DOCKER_SHA256",
+            )
+        buildConfigField("String", "RUNSC_SHA256", "\"$runscAssetSha\"")
+        buildConfigField("String", "DOCKER_SHA256", "\"$dockerAssetSha\"")
         // Allow the terminal to run a plain device shell when the container is
         // not installed. Off unless asked for, because that shell runs as the app's
         // uid and can read the app's private files, which the container exists to
