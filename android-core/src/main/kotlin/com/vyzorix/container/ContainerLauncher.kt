@@ -3,6 +3,7 @@ package com.vyzorix.container
 import android.content.Context
 import com.vyzorix.capability.PtyRequest
 import com.vyzorix.container.runtime.ContainerRuntime
+import com.vyzorix.container.runtime.ContainerTier
 import com.vyzorix.container.runtime.ProcessVersionProbe
 import com.vyzorix.container.runtime.RunscLauncher
 import com.vyzorix.container.runtime.RuntimeAvailability
@@ -78,6 +79,24 @@ object ContainerLauncher {
     ): PtyRequest {
         val state = state(context, store, probe)
         if (state.effective == ContainerRuntime.RUNSC) {
+            // The tier is a separate rootfs, and only the app can extract a tree it will
+            // own, so this is where it is installed. When it cannot be, fall back to
+            // proot rather than start a sandbox with no rootfs.
+            val tierReady =
+                ContainerTier.ensure(
+                    context = context,
+                    config = ContainerConfig.get(),
+                    dnsServers = ProotLauncher.dnsServerAddresses(context),
+                )
+            if (!tierReady) {
+                return ProotLauncher.loginShellRequest(
+                    context = context,
+                    token = token,
+                    tmuxSession = tmuxSession,
+                    identityJson = identityJson,
+                )
+            }
+
             return RunscLauncher.loginShellRequest(
                 context = context,
                 token = token,

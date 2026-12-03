@@ -249,6 +249,16 @@ object ProotLauncher {
     }
 
     /**
+     * The device's DNS servers as addresses.
+     *
+     * For callers that write their own `resolv.conf` — the container tier does, because
+     * the rootfs ships one pointing at `[::1]` — so the two paths cannot drift apart on
+     * which servers a container is given.
+     */
+    fun dnsServerAddresses(context: Context): List<String> =
+        currentDnsServers(context).mapNotNull { it.hostAddress }
+
+    /**
      * The active network's DNS servers, or empty when none can be read.
      *
      * Defensive on purpose: this runs on the shell-open path, and a platform quirk (an
